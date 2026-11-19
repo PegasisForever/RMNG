@@ -222,7 +222,8 @@ export interface PageKeys {
    *  Escape). True: it did something, and the key goes no further. */
   escape(): boolean;
   /** The key that is the clone's Super (on a Mac, Control) was pressed and let go alone, with
-   *  no other key or click between: while the page has the keys, or while the clone has them and
+   *  no other key or click between, and no dialog or menu open: while the page has the keys, or
+   *  while the clone has them and
    *  the press was held back (off a Mac, `chordHolds`). True: the page took it, and the clone
    *  gets no tap. */
   superTap?(): boolean;
@@ -450,7 +451,7 @@ export function attachKeys(page: PageKeys, env: { os?: Os; fullscreen?: Fullscre
   function onKeyUp(e: KeyboardEvent) {
     if (superAlone && !clone && superKey(e.code)) {
       superAlone = false;
-      page.superTap?.();
+      if (!document.querySelector(POPUPS)) page.superTap?.();
       return;
     }
     superAlone = false;

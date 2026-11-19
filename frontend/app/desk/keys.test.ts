@@ -146,6 +146,16 @@ describe("the Super key alone", () => {
     expect(did).toEqual(["chord"]);
   });
 
+  test("a dialog or a menu open: no tap", () => {
+    const { did, key } = setup();
+    const menu = document.createElement("div");
+    menu.setAttribute("role", "menu");
+    document.body.append(menu);
+    key("keydown", "MetaLeft", { metaKey: true });
+    key("keyup", "MetaLeft");
+    expect(did).toEqual([]);
+  });
+
   test("on a Mac it is Control, the clone's Super", () => {
     const { did, key } = setup({ os: "mac" });
     key("keydown", "MetaLeft", { metaKey: true });
