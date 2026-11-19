@@ -50,6 +50,9 @@ const SHOW_DOWN_MS = 1000;
 /** Why the clone's screen does not show on a page that is not HTTPS. */
 const NOT_SECURE_NOTE = "This page is not HTTPS, so the clone's screen cannot show. Open the server's HTTPS address.";
 
+/** The clone's left Super key (evdev). */
+const KEY_LEFTMETA = 125;
+
 /** The page's own time and waits, for the touch input. */
 const PAGE_CLOCK: Clock = {
   now: () => performance.now(),
@@ -216,7 +219,11 @@ export function useRemote({
   pageRef.current = page;
   const keys = useRef<Keys | null>(null);
   useEffect(() => {
-    const k = attachKeys({ chord: () => pageRef.current.chord(), escape: () => pageRef.current.escape() });
+    const k = attachKeys({
+      chord: () => pageRef.current.chord(),
+      escape: () => pageRef.current.escape(),
+      superTap: () => pageRef.current.superTap?.(),
+    });
     keys.current = k;
     return () => {
       keys.current = null;
@@ -261,6 +268,15 @@ export function useRemote({
       input.detach();
     };
   }, [mouse, keysOnly, monitor, sessionNo, overlay]);
+
+  /** A tap of the clone's Super key (GNOME's overview), where this window shows its desktop. */
+  const tapSuper = useCallback(() => {
+    const s = session.current;
+    const sp = last.current.spec;
+    if (!s || sp?.content.mode !== "desktop" || !sp.monitors.some((m) => m.id === monitor)) return;
+    s.send({ kind: "key_code", keycode: KEY_LEFTMETA, pressed: true });
+    s.send({ kind: "key_code", keycode: KEY_LEFTMETA, pressed: false });
+  }, [monitor]);
 
   const usage = formatLxcUsage(live.lxcStats);
   /** Clones that stopped working and nobody has looked at yet: a count on the Clones tab. */
@@ -401,6 +417,7 @@ export function useRemote({
     claim,
     sounds,
     // Stable, so the keyboard does not render again each time the cursor moves
+    tapSuper,
     onKeyTouch: touch.keyTouch,
     onPadTouch: touch.padTouch,
   };

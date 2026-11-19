@@ -48,7 +48,8 @@
 // dock covers at the monitor's pixel scale (`dockCut`), so in a window the monitor matches the
 // clone's screen fills the space right of the dock. The claim changes when a pin, the pixel
 // scale or the screen's pixel ratio changes, never when the window is resized. While the mouse
-// is over the dock, the mouse and the keys are its.
+// is over the dock, the mouse and the keys are its; only the Super key pressed alone goes to the
+// clone (GNOME's overview).
 //
 // The clone's screen shows at the pixel scale in the middle (smaller only where it does not
 // fit), not stretched. This browser's layout is in force while it is in use: a window opens,
@@ -283,7 +284,8 @@ export function FullDesk({ width, height, safe, monitor, onMonitor }: Props) {
     mouse: mouseInput,
     keys: keysInput,
     onZoom,
-    page: { chord: toggleControlPanel, escape },
+    // The Super key alone over the dock opens the clone's overview, as it does over its screen
+    page: { chord: toggleControlPanel, escape, superTap: () => overDock && !controlPanel && !layoutOpen && !panelDialog && r.tapSuper() },
   });
 
   // The pinned columns: those of columns there are, in the board's order. The dock holds as

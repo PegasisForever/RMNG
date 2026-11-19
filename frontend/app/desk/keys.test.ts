@@ -43,6 +43,7 @@ function setup(o: { os?: Os; fullscreen?: boolean; escape?: boolean } = {}) {
   const keys = attachKeys(
     {
       chord: () => did.push("chord"),
+      superTap: () => did.push("super tap"),
       escape: () => {
         did.push("escape");
         return o.escape ?? true;
@@ -115,6 +116,49 @@ describe("who has the keys", () => {
     key("keydown", "Escape");
     expect(sent).toEqual(["1 down"]);
     expect(did).not.toContain("escape");
+  });
+});
+
+describe("the Super key alone, while the page has the keys", () => {
+  test("pressed and let go alone: a Super tap for the page, nothing for the clone", () => {
+    const { sent, did, key } = setup();
+    key("keydown", "MetaLeft", { metaKey: true });
+    key("keyup", "MetaLeft");
+    expect(did).toEqual(["super tap"]);
+    expect(sent).toEqual([]);
+  });
+
+  test("with another key, the chord or a click between: no tap", () => {
+    const { did, key } = setup();
+    key("keydown", "MetaLeft", { metaKey: true });
+    key("keydown", "KeyA", { metaKey: true });
+    key("keyup", "KeyA", { metaKey: true });
+    key("keyup", "MetaLeft");
+    key("keydown", "MetaLeft", { metaKey: true });
+    key("keydown", "Space", { metaKey: true });
+    key("keyup", "MetaLeft");
+    key("keydown", "MetaLeft", { metaKey: true });
+    window.dispatchEvent(new MouseEvent("mousedown", { metaKey: true }));
+    key("keyup", "MetaLeft");
+    expect(did).toEqual(["chord"]);
+  });
+
+  test("on a Mac it is Control, the clone's Super", () => {
+    const { did, key } = setup({ os: "mac" });
+    key("keydown", "MetaLeft", { metaKey: true });
+    key("keyup", "MetaLeft");
+    key("keydown", "ControlLeft", { ctrlKey: true });
+    key("keyup", "ControlLeft");
+    expect(did).toEqual(["super tap"]);
+  });
+
+  test("while the clone has the keys, the Super key is the clone's", () => {
+    const { sent, did, keys, clone, key } = setup();
+    keys.give(clone());
+    key("keydown", "MetaLeft", { metaKey: true });
+    key("keyup", "MetaLeft");
+    expect(did).not.toContain("super tap");
+    expect(sent).toEqual(["125 down", "125 up"]);
   });
 });
 
