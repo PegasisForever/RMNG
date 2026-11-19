@@ -48,8 +48,8 @@
 // dock covers at the monitor's pixel scale (`dockCut`), so in a window the monitor matches the
 // clone's screen fills the space right of the dock. The claim changes when a pin, the pixel
 // scale or the screen's pixel ratio changes, never when the window is resized. While the mouse
-// is over the dock, the mouse and the keys are its; only the Super key pressed alone goes to the
-// clone (GNOME's overview).
+// is over the dock, the mouse and the keys are its; the Super key pressed alone there opens the
+// control panel.
 //
 // The clone's screen shows at the pixel scale in the middle (smaller only where it does not
 // fit), not stretched. This browser's layout is in force while it is in use: a window opens,
@@ -272,6 +272,13 @@ export function FullDesk({ width, height, safe, monitor, onMonitor }: Props) {
     setControlPanel(false);
     return true;
   };
+  /** The Super key alone with the mouse over the dock opens the control panel (or brings its
+   *  window to the front). True: taken, so a clone that has the keys gets no tap. */
+  const superTap = () => {
+    if (!overDock || controlPanel || layoutOpen || panelDialog) return false;
+    toggleControlPanel();
+    return true;
+  };
   /** The mouse and the keys go to the clone: mouse mode, nothing over the screen. Else the keys
    *  are the page's (`./keys.ts`), and so are a Mac's edit keys while the keyboard is locked. */
   const mouseInput = mouse && !controlPanel && !layoutOpen && !fullHintShown && !(peek && overGroup) && !overDock && !panelDialog;
@@ -284,8 +291,7 @@ export function FullDesk({ width, height, safe, monitor, onMonitor }: Props) {
     mouse: mouseInput,
     keys: keysInput,
     onZoom,
-    // The Super key alone over the dock opens the clone's overview, as it does over its screen
-    page: { chord: toggleControlPanel, escape, superTap: () => overDock && !controlPanel && !layoutOpen && !panelDialog && r.tapSuper() },
+    page: { chord: toggleControlPanel, escape, superTap },
   });
 
   // The pinned columns: those of columns there are, in the board's order. The dock holds as

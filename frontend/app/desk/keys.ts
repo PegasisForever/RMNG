@@ -221,9 +221,11 @@ export interface PageKeys {
   /** Escape that nothing in the page took, with no dialog or menu open (each has its own
    *  Escape). True: it did something, and the key goes no further. */
   escape(): boolean;
-  /** The key that is the clone's Super (on a Mac, Control) was pressed and let go alone, with no other key or click
-   *  between. */
-  superTap?(): void;
+  /** The key that is the clone's Super (on a Mac, Control) was pressed and let go alone, with
+   *  no other key or click between: while the page has the keys, or while the clone has them and
+   *  the press was held back (off a Mac, `chordHolds`). True: the page took it, and the clone
+   *  gets no tap. */
+  superTap?(): boolean;
 }
 
 /** Where the keys go while the clone has them. */
@@ -459,8 +461,9 @@ export function attachKeys(page: PageKeys, env: { os?: Os; fullscreen?: Fullscre
     if (k === undefined) return;
     e.preventDefault();
     if (heldMod === k) {
-      // The modifier alone: its tap goes to the clone now
+      // The modifier alone: its tap goes to the clone now, unless the page takes it
       heldMod = null;
+      if (superKey(e.code) && page.superTap?.()) return;
       send(k, true);
       send(k, false);
       return;

@@ -22,7 +22,7 @@ afterEach(() => {
 
 /** The keys on `os`, with a fake fullscreen. `sent`: what reached a clone, as "code down" /
  *  "code up" (with the clone's name when it is not "clone"); `did`: everything else, in order. */
-function setup(o: { os?: Os; fullscreen?: boolean; escape?: boolean } = {}) {
+function setup(o: { os?: Os; fullscreen?: boolean; escape?: boolean; superTap?: boolean } = {}) {
   const sent: string[] = [];
   const did: string[] = [];
   let full = o.fullscreen ?? false;
@@ -43,7 +43,10 @@ function setup(o: { os?: Os; fullscreen?: boolean; escape?: boolean } = {}) {
   const keys = attachKeys(
     {
       chord: () => did.push("chord"),
-      superTap: () => did.push("super tap"),
+      superTap: () => {
+        did.push("super tap");
+        return o.superTap ?? false;
+      },
       escape: () => {
         did.push("escape");
         return o.escape ?? true;
@@ -119,7 +122,7 @@ describe("who has the keys", () => {
   });
 });
 
-describe("the Super key alone, while the page has the keys", () => {
+describe("the Super key alone", () => {
   test("pressed and let go alone: a Super tap for the page, nothing for the clone", () => {
     const { sent, did, key } = setup();
     key("keydown", "MetaLeft", { metaKey: true });
@@ -152,12 +155,21 @@ describe("the Super key alone, while the page has the keys", () => {
     expect(did).toEqual(["super tap"]);
   });
 
-  test("while the clone has the keys, the Super key is the clone's", () => {
+  test("while the clone has the keys: a tap the page takes does not reach the clone", () => {
+    const { sent, did, keys, clone, key } = setup({ superTap: true });
+    keys.give(clone());
+    key("keydown", "MetaLeft", { metaKey: true });
+    key("keyup", "MetaLeft");
+    expect(did).toContain("super tap");
+    expect(sent).toEqual([]);
+  });
+
+  test("while the clone has the keys: a tap the page does not take is the clone's", () => {
     const { sent, did, keys, clone, key } = setup();
     keys.give(clone());
     key("keydown", "MetaLeft", { metaKey: true });
     key("keyup", "MetaLeft");
-    expect(did).not.toContain("super tap");
+    expect(did).toContain("super tap");
     expect(sent).toEqual(["125 down", "125 up"]);
   });
 });
