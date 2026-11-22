@@ -9,7 +9,7 @@
 // One look for every open list (GLASS.md, "An open list"): thick glass over the clone's screen;
 // in the control panel's own window (no screen under it, `useModalSurface`) a solid panel. Its
 // rows are flat (`LIST_ROW`).
-import { type ReactNode, useLayoutEffect, useState } from "react";
+import { type MouseEvent, type PointerEvent, type ReactNode, useLayoutEffect, useState } from "react";
 import { createPortal } from "react-dom";
 
 import { useModalSurface } from "~/components/ModalShell";
@@ -40,6 +40,25 @@ export const LIST_ROW = {
   disabled: `cursor-default ${TEXT_3}`,
   header: `px-3 pb-0.5 pt-1.5 text-[10px] font-semibold uppercase tracking-wide ${TEXT_3}`,
 };
+
+/** A row's pick, as its handlers. A mouse picks at the press: its default would move the focus
+ *  off the list first. A finger (or a pen) picks at the tap's click, which the browser sends
+ *  only when the finger did not move: a finger that moves scrolls the list and picks nothing. */
+export function pickOn(pick: () => void) {
+  return {
+    onPointerDown: (e: PointerEvent<HTMLElement>) => {
+      if (e.pointerType !== "mouse") return;
+      e.preventDefault();
+      pick();
+    },
+    onClick: (e: MouseEvent<HTMLElement>) => {
+      // A mouse's press picked already, and the list is gone; a keyboard's click is the list's
+      // own Enter
+      if ((e.nativeEvent as globalThis.PointerEvent).pointerType === "mouse") return;
+      pick();
+    },
+  };
+}
 
 type Place = { left: number; width: number; top?: number; bottom?: number };
 
