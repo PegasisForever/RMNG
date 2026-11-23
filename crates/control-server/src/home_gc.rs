@@ -294,22 +294,39 @@ fn plan(homes: &[HomeDataset], snaps: &[HomeSnapshot], owners: &Owners) -> Plan 
         candidates = rest;
     }
     // What is left hangs off a live fork (directly, or through another orphan). For
-    // each, promote the fork made from its newest snapshot: every older snapshot moves
-    // with it, so the orphan has none left and the next round destroys it.
+    // each orphan whose forks are all live, promote the fork made from its newest
+    // snapshot: every older snapshot moves with it, so the orphan has none left and the
+    // next round destroys it. An orphan with an orphan fork waits until that fork is
+    // gone. Promoting both ends of an orphan chain in one round undoes itself: on
+    // 2026-11-23, CT 206 swapped `haoran-dev-751` and `haoran-template-oct` back and forth
+    // for every round of a sweep. The deepest orphan of a chain always has only live
+    // forks, so every round still frees one orphan per chain.
+    let pinned: HashSet<&str> = candidates.iter().map(|h| h.id.as_str()).collect();
+    // Each home's forks, without those this round destroys: no fork to promote.
+    let mut forks: HashMap<&str, Vec<&HomeDataset>> = HashMap::new();
+    for h in homes.iter().filter(|h| !datasets.contains(&h.id)) {
+        if let Some(ds) = h.origin.as_deref().and_then(snapshot_dataset) {
+            forks.entry(id_of(ds)).or_default().push(h);
+        }
+    }
     let txg: HashMap<&str, u64> = snaps
         .iter()
         .map(|s| (s.name.as_str(), s.createtxg))
         .collect();
     let mut promotions = Vec::new();
     for orphan in &candidates {
-        let newest = homes
+        let mine = forks
+            .get(orphan.id.as_str())
+            .map(Vec::as_slice)
+            .unwrap_or_default();
+        if mine.iter().any(|f| pinned.contains(f.id.as_str())) {
+            continue;
+        }
+        let newest = mine
             .iter()
-            .filter_map(|h| {
-                let origin = h.origin.as_deref()?;
-                // A fork this round destroys is no fork to promote.
-                (snapshot_dataset(origin).map(id_of) == Some(orphan.id.as_str())
-                    && !datasets.contains(&h.id))
-                .then(|| (txg.get(origin).copied().unwrap_or(0), h))
+            .map(|h| {
+                let origin = h.origin.as_deref().unwrap_or_default();
+                (txg.get(origin).copied().unwrap_or(0), *h)
             })
             .max_by_key(|(t, h)| (*t, std::cmp::Reverse(h.id.as_str())));
         if let Some((_, fork)) = newest {
@@ -491,8 +508,9 @@ mod tests {
     }
 
     #[test]
-    fn a_chain_of_deleted_parents_promotes_one_fork_each() {
-        // a ← b ← live: `a` and `b` are deleted; `b` is promoted for `a`, `live` for `b`.
+    fn a_chain_of_deleted_parents_promotes_only_at_its_deep_end() {
+        // a ← b ← live, `a` and `b` deleted: only `live` is promoted (for `b`). Promoting
+        // `b` for `a` in the same round swaps `b` and `live` back (seen on CT 206).
         let homes = [
             home("a", None),
             home("b", Some("a@fork-b-1")),
@@ -501,9 +519,18 @@ mod tests {
         let snaps = [snap_at("a@fork-b-1", 1), snap_at("b@fork-live-2", 2)];
         let p = plan(&homes, &snaps, &owners(&["live"]));
         assert!(p.datasets.is_empty());
-        let mut got = p.promotions.clone();
-        got.sort();
-        assert_eq!(got, vec!["b", "live"]);
+        assert_eq!(p.promotions, vec!["live"]);
+        // After that promote, `b` is a clone of `live` with no snapshots: it goes, and
+        // `live` now reads from `a`, so the same round promotes `live` for `a`.
+        let homes = [
+            home("a", None),
+            home("live", Some("a@fork-b-1")),
+            home("b", Some("live@fork-live-2")),
+        ];
+        let snaps = [snap_at("a@fork-b-1", 1), snap_at("live@fork-live-2", 2)];
+        let p = plan(&homes, &snaps, &owners(&["live"]));
+        assert_eq!(p.datasets, vec!["b"]);
+        assert_eq!(p.promotions, vec!["live"]);
     }
 
     #[test]
