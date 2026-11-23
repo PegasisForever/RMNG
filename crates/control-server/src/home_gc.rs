@@ -8,9 +8,16 @@
 //!   kept its dataset, and deleting the children later never revisited it — a whole
 //!   chain of forks stayed on disk. This sweep runs after every delete, so the parent
 //!   goes as soon as its last child does, and the chain unwinds leaf-first.
+//!   A parent whose fork is still live does not wait for that fork: the sweep
+//!   `zfs promote`s the fork made from its newest snapshot. The parent's snapshots move
+//!   onto that fork (every other fork now reads from there), the parent is left with
+//!   none, and the next round destroys it. What it frees is the data the parent wrote
+//!   after its last fork; on 2026-11-23, 18 such parents in CT 204 held ~180 GiB.
 //! - **Busy mounts.** Copies of a home's mounts in other mount namespaces keep the
 //!   dataset busy. [`crate::clone_home::CloneHome::destroy`] now detaches those and
-//!   retries; a home that is still busy is retried on the next sweep.
+//!   retries; a home that is still busy is retried on the next sweep. Copies on the
+//!   Proxmox HOST are out of reach; homes are `canmount=noauto` so the host never mounts
+//!   them ([`crate::zfs::pin_noauto`]).
 //!
 //! The sweep is reactive, not timed. Only a delete makes a new orphan (its row goes), so
 //! every delete runs one. The boot sweep catches what an older build or a crash left, and
@@ -27,6 +34,10 @@
 //! - no state row has its id, no container has its name, and no running operation
 //!   targets or forks from it,
 //! - no other dataset was cloned from it (it would fail anyway; this keeps the order).
+//!
+//! A promote is only done for such an orphan, and only on a fork no running operation
+//! acts on. It copies and destroys nothing: the live fork keeps every file it has, and
+//! only its space accounting grows by the snapshots it takes over.
 //!
 //! No age guard is needed for a dataset a create or fork is still building: the flow
 //! files its operation before it makes the dataset, and the sweep lists the datasets
@@ -55,8 +66,16 @@ const FORK_SNAP_PREFIX: &str = "fork-";
 static SWEEP: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 /// The boot sweep: whatever an older build or a crash left behind. The boot task runs
-/// it once the fleet is up.
+/// it once the fleet is up. First, homes of older builds get `canmount=noauto`, so the
+/// host's next reboot does not mount them on the host ([`crate::zfs::pin_noauto`]).
 pub(crate) async fn boot(app: &App) {
+    let parent = app.config().docker.homes_parent.clone();
+    match tokio::task::spawn_blocking(move || crate::zfs::pin_noauto(&parent)).await {
+        Ok(Ok(0)) => {}
+        Ok(Ok(n)) => tracing::info!(target: "home_gc", "set canmount=noauto on {n} homes"),
+        Ok(Err(e)) => tracing::warn!(target: "home_gc", "setting canmount=noauto: {e:#}"),
+        Err(e) => tracing::warn!(target: "home_gc", "setting canmount=noauto: {e}"),
+    }
     sweep(app).await;
 }
 
@@ -83,10 +102,27 @@ struct Plan {
     datasets: Vec<String>,
     /// Stray `fork-*` snapshots on datasets that stay.
     snapshots: Vec<String>,
+    /// Forks to `zfs promote`, one per orphan that only a fork keeps alive. Done after
+    /// the destroys; the orphan then goes in the next round.
+    promotions: Vec<String>,
 }
+
+/// A bound on rounds per sweep. Each round that promotes frees at least one orphan for
+/// the next, so a sweep ends long before this; it only guards against a ZFS surprise.
+const MAX_ROUNDS: usize = 32;
 
 async fn sweep(app: &App) {
     let _one = SWEEP.lock().await;
+    for _ in 0..MAX_ROUNDS {
+        if !sweep_round(app).await {
+            break;
+        }
+    }
+}
+
+/// One list → plan → execute pass. True when it promoted a fork, so another round can
+/// destroy the orphan that fork kept alive.
+async fn sweep_round(app: &App) -> bool {
     let parent = app.config().docker.homes_parent.clone();
     // List the datasets BEFORE reading state. A create files its operation before it
     // makes its dataset, so any dataset in this listing that belongs to a create in
@@ -103,16 +139,26 @@ async fn sweep(app: &App) {
     };
     let (homes, snaps) = match listed {
         Ok(Ok(v)) => v,
-        Ok(Err(e)) => return tracing::warn!(target: "home_gc", "listing {parent}: {e:#}"),
-        Err(e) => return tracing::warn!(target: "home_gc", "listing {parent}: {e}"),
+        Ok(Err(e)) => {
+            tracing::warn!(target: "home_gc", "listing {parent}: {e:#}");
+            return false;
+        }
+        Err(e) => {
+            tracing::warn!(target: "home_gc", "listing {parent}: {e}");
+            return false;
+        }
     };
     if app.store.is_degraded() {
-        return tracing::warn!(target: "home_gc", "state.json does not parse; not sweeping");
+        tracing::warn!(target: "home_gc", "state.json does not parse; not sweeping");
+        return false;
     }
     let state = app.store.get();
     let containers = match app.docker.container_names().await {
         Ok(c) => c,
-        Err(e) => return tracing::warn!(target: "home_gc", "not sweeping: {e:#}"),
+        Err(e) => {
+            tracing::warn!(target: "home_gc", "not sweeping: {e:#}");
+            return false;
+        }
     };
     let mut owners = Owners::default();
     owners.ids.extend(state.hosts.iter().map(|h| h.id.clone()));
@@ -129,16 +175,18 @@ async fn sweep(app: &App) {
 
     let plan = plan(&homes, &snaps, &owners);
     if plan == Plan::default() {
-        return;
+        return false;
     }
     let origins: HashMap<String, Option<String>> =
         homes.into_iter().map(|h| (h.id, h.origin)).collect();
-    let _ = tokio::task::spawn_blocking(move || execute(&parent, plan, &origins)).await;
+    tokio::task::spawn_blocking(move || execute(&parent, plan, &origins))
+        .await
+        .unwrap_or(false)
 }
 
-/// Destroy what the plan names. A dataset whose fork child failed to go is skipped: it
-/// would only fail with "dependent clones".
-fn execute(parent: &str, plan: Plan, origins: &HashMap<String, Option<String>>) {
+/// Destroy what the plan names, then promote. A dataset whose fork child failed to go
+/// is skipped: it would only fail with "dependent clones". True when a promote worked.
+fn execute(parent: &str, plan: Plan, origins: &HashMap<String, Option<String>>) -> bool {
     let mut kept: HashSet<String> = HashSet::new();
     for id in &plan.datasets {
         let has_kept_child = origins.iter().any(|(child, origin)| {
@@ -179,6 +227,22 @@ fn execute(parent: &str, plan: Plan, origins: &HashMap<String, Option<String>>) 
             Err(e) => tracing::warn!(target: "home_gc", "keeping stray snapshot {snap}: {e:#}"),
         }
     }
+    let mut promoted = false;
+    for id in &plan.promotions {
+        match crate::zfs::promote(parent, id) {
+            Ok(()) => {
+                let from = origins.get(id).cloned().flatten().unwrap_or_default();
+                tracing::info!(
+                    target: "home_gc",
+                    "promoted {} (was a clone of {from}) so its deleted parent can go",
+                    dataset_of(parent, id)
+                );
+                promoted = true;
+            }
+            Err(e) => tracing::warn!(target: "home_gc", "promoting {id}: {e:#}"),
+        }
+    }
+    promoted
 }
 
 fn dataset_of(parent: &str, id: &str) -> String {
@@ -216,6 +280,7 @@ fn plan(homes: &[HomeDataset], snaps: &[HomeSnapshot], owners: &Owners) -> Plan 
             .into_iter()
             .partition(|h| children.get(h.id.as_str()).copied().unwrap_or(0) == 0);
         if free.is_empty() {
+            candidates = rest;
             break;
         }
         for h in free {
@@ -227,6 +292,31 @@ fn plan(homes: &[HomeDataset], snaps: &[HomeSnapshot], owners: &Owners) -> Plan 
             datasets.push(h.id.clone());
         }
         candidates = rest;
+    }
+    // What is left hangs off a live fork (directly, or through another orphan). For
+    // each, promote the fork made from its newest snapshot: every older snapshot moves
+    // with it, so the orphan has none left and the next round destroys it.
+    let txg: HashMap<&str, u64> = snaps
+        .iter()
+        .map(|s| (s.name.as_str(), s.createtxg))
+        .collect();
+    let mut promotions = Vec::new();
+    for orphan in &candidates {
+        let newest = homes
+            .iter()
+            .filter_map(|h| {
+                let origin = h.origin.as_deref()?;
+                // A fork this round destroys is no fork to promote.
+                (snapshot_dataset(origin).map(id_of) == Some(orphan.id.as_str())
+                    && !datasets.contains(&h.id))
+                .then(|| (txg.get(origin).copied().unwrap_or(0), h))
+            })
+            .max_by_key(|(t, h)| (*t, std::cmp::Reverse(h.id.as_str())));
+        if let Some((_, fork)) = newest {
+            if !owners.busy.contains(&fork.id) {
+                promotions.push(fork.id.clone());
+            }
+        }
     }
     let doomed: HashSet<&str> = datasets.iter().map(String::as_str).collect();
     let snapshots = snaps
@@ -247,6 +337,7 @@ fn plan(homes: &[HomeDataset], snaps: &[HomeSnapshot], owners: &Owners) -> Plan 
     Plan {
         datasets,
         snapshots,
+        promotions,
     }
 }
 
@@ -268,6 +359,15 @@ mod tests {
         HomeSnapshot {
             name: format!("{P}/{name}"),
             has_clones,
+            createtxg: 0,
+        }
+    }
+
+    fn snap_at(name: &str, createtxg: u64) -> HomeSnapshot {
+        HomeSnapshot {
+            name: format!("{P}/{name}"),
+            has_clones: true,
+            createtxg,
         }
     }
 
@@ -306,6 +406,8 @@ mod tests {
         ];
         let p = plan(&homes, &[], &owners(&["child"]));
         assert!(p.datasets.is_empty());
+        // It is not destroyed yet: its live fork is promoted first.
+        assert_eq!(p.promotions, vec!["child"]);
         // Once the child is deleted too, the parent goes.
         let homes = [home("parent", None)];
         let p = plan(&homes, &[], &owners(&[]));
@@ -339,5 +441,79 @@ mod tests {
         let mut o = owners(&["src"]);
         o.busy.insert("src".into());
         assert!(plan(&homes, &snaps, &o).snapshots.is_empty());
+    }
+
+    #[test]
+    fn a_deleted_parent_promotes_the_fork_of_its_newest_snapshot() {
+        // `old` and `new` are live forks of the deleted `parent`; `new` was forked
+        // later, so promoting it moves both snapshots and frees `parent`.
+        let homes = [
+            home("parent", None),
+            home("new", Some("parent@fork-new-2")),
+            home("old", Some("parent@fork-old-1")),
+        ];
+        let snaps = [
+            snap_at("parent@fork-old-1", 10),
+            snap_at("parent@fork-new-2", 20),
+        ];
+        let p = plan(&homes, &snaps, &owners(&["old", "new"]));
+        assert!(p.datasets.is_empty());
+        assert_eq!(p.promotions, vec!["new"]);
+    }
+
+    #[test]
+    fn a_fork_a_running_operation_acts_on_is_not_promoted() {
+        let homes = [
+            home("parent", None),
+            home("child", Some("parent@fork-child-1")),
+        ];
+        let mut o = owners(&["child"]);
+        o.busy.insert("child".into());
+        let p = plan(&homes, &[snap_at("parent@fork-child-1", 1)], &o);
+        assert!(p.promotions.is_empty());
+    }
+
+    #[test]
+    fn a_fork_destroyed_this_round_is_not_promoted() {
+        // `dead` goes this round; `live` is the fork to promote, though `dead` is newer.
+        let homes = [
+            home("parent", None),
+            home("live", Some("parent@fork-live-1")),
+            home("dead", Some("parent@fork-dead-2")),
+        ];
+        let snaps = [
+            snap_at("parent@fork-live-1", 10),
+            snap_at("parent@fork-dead-2", 20),
+        ];
+        let p = plan(&homes, &snaps, &owners(&["live"]));
+        assert_eq!(p.datasets, vec!["dead"]);
+        assert_eq!(p.promotions, vec!["live"]);
+    }
+
+    #[test]
+    fn a_chain_of_deleted_parents_promotes_one_fork_each() {
+        // a ← b ← live: `a` and `b` are deleted; `b` is promoted for `a`, `live` for `b`.
+        let homes = [
+            home("a", None),
+            home("b", Some("a@fork-b-1")),
+            home("live", Some("b@fork-live-2")),
+        ];
+        let snaps = [snap_at("a@fork-b-1", 1), snap_at("b@fork-live-2", 2)];
+        let p = plan(&homes, &snaps, &owners(&["live"]));
+        assert!(p.datasets.is_empty());
+        let mut got = p.promotions.clone();
+        got.sort();
+        assert_eq!(got, vec!["b", "live"]);
+    }
+
+    #[test]
+    fn a_live_home_never_has_its_fork_promoted() {
+        let homes = [home("live", None), home("fork", Some("live@fork-fork-1"))];
+        let p = plan(
+            &homes,
+            &[snap_at("live@fork-fork-1", 1)],
+            &owners(&["live", "fork"]),
+        );
+        assert_eq!(p, Plan::default());
     }
 }
