@@ -1,0 +1,102 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Voice orb</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Google+Sans+Code:wght@300..800&amp;family=Roboto+Flex:opsz,wdth,wght@8..144,100..125,300..800&amp;display=swap" rel="stylesheet">
+<style>
+:root{
+--board:#111111;--bezel:#242424;--bezel-rim:#3A3A3A;
+--bg:#000000;--track:#1A1A1A;--surface-low:#262626;--surface:#303030;
+--on-surface:#F1F1F1;--on-surface-var:#C6C6C6;
+--work:#3B82F6;--work-tx:#93C5FD;--work-hi:#DBEAFE;
+--idle:#737373;
+--wait:#F59E0B;--wait-tx:#FCD34D;--wait-fill:#FBBF24;--wait-deep:#3B2805;
+--off:#A855F7;--off-tx:#D8B4FE;
+--attn:#F43F5E;--attn-hi:#FB7185;--attn-tx:#FDA4AF;--attn-deep:#4C0519;--on-attn-deep:#FFE4E6;
+--mine:#10B981;--on-mine:#022C22;--mine-tx:#6EE7B7;--mine-soft:#A7F3D0;--mine-hi:#D1FAE5;--mine-deep:#064E3B;--on-mine-deep:#ECFDF5;
+--claude:#D97757;
+--font:'Roboto Flex',Roboto,'Segoe UI',system-ui,Arial,sans-serif;
+--font-code:'Google Sans Code','Roboto Mono',ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;
+}
+/* Device scale: the 456 px face is a 228 dp watch screen at 2 px per dp. Every size below is sp or dp times 2. */
+body{margin:0;background:var(--board)}
+a{color:var(--work-tx)}a:hover{color:var(--work-hi)}
+.t-num-display{font:760 168px/168px var(--font);font-stretch:110%;font-variant-numeric:tabular-nums}
+.t-num-xl{font:760 120px/120px var(--font);font-stretch:110%;font-variant-numeric:tabular-nums}
+.t-num-xs{font:750 48px/48px var(--font);font-stretch:100%;font-variant-numeric:tabular-nums}
+.t-voice{font:500 40px/52px var(--font);font-stretch:110%;letter-spacing:.4px;text-wrap:balance}
+.t-title-l{font:600 36px/44px var(--font);font-stretch:110%;letter-spacing:.4px}
+.t-read{font:450 36px/48px var(--font);font-stretch:110%;letter-spacing:.4px}
+.t-title-m{font:550 32px/36px var(--font);font-stretch:110%;letter-spacing:.8px}
+.t-body-l{font:450 32px/36px var(--font);font-stretch:110%;letter-spacing:.8px}
+.t-label-m{font:500 30px/36px var(--font);font-stretch:110%;letter-spacing:.8px}
+.t-bubble{font:450 30px/40px var(--font);font-stretch:110%;letter-spacing:.8px}
+.t-title-s{font:550 28px/32px var(--font);font-stretch:110%;letter-spacing:.8px}
+.t-body-m{font:450 28px/32px var(--font);font-stretch:110%;letter-spacing:.8px}
+.t-label-s{font:500 26px/32px var(--font);font-stretch:110%;letter-spacing:.8px}
+.t-body-s{font:500 24px/28px var(--font);font-stretch:110%;letter-spacing:.8px}
+.t-arc{font:599 30px/36px var(--font);font-stretch:100%;letter-spacing:1.2px}
+.t-code{font:450 26px/32px var(--font-code);letter-spacing:0}
+.n{font-weight:650;font-variant-numeric:tabular-nums}
+.frame{width:560px;height:560px;display:flex;align-items:center;justify-content:center;background:var(--board);font-family:var(--font);color:var(--on-surface)}
+.face{position:relative;width:456px;height:456px;border-radius:50%;background:var(--bg);overflow:hidden;box-shadow:0 0 0 10px var(--bezel),0 0 0 11px var(--bezel-rim),0 30px 60px color-mix(in srgb,var(--bg) 60%,transparent)}
+@keyframes morph{0%{border-radius:58% 42% 55% 45%/48% 60% 40% 52%}25%{border-radius:45% 55% 40% 60%/58% 42% 58% 42%}50%{border-radius:52% 48% 62% 38%/42% 55% 45% 58%}75%{border-radius:40% 60% 48% 52%/55% 45% 60% 40%}100%{border-radius:58% 42% 55% 45%/48% 60% 40% 52%}}
+@keyframes level{0%{transform:scale(1)}12%{transform:scale(1.14)}20%{transform:scale(1.04)}34%{transform:scale(1.2)}46%{transform:scale(1.02)}60%{transform:scale(1.1)}72%{transform:scale(1)}84%{transform:scale(1.16)}100%{transform:scale(1)}}
+@keyframes turn{to{transform:rotate(360deg)}}
+@keyframes ring{0%{transform:scale(.7);opacity:.6}100%{transform:scale(1.5);opacity:0}}
+@keyframes word{from{opacity:0;transform:translateY(8px);filter:blur(6px)}to{opacity:1;transform:translateY(0);filter:blur(0)}}
+.orb{animation:morph 5s ease-in-out infinite,level 1.9s ease-in-out infinite}
+.core{animation:turn 9s linear infinite}
+.ring{animation:ring 2.4s cubic-bezier(.2,0,0,1) infinite}
+.w{display:inline-block;animation:word .3s cubic-bezier(.05,.7,.1,1) both}
+@media (prefers-reduced-motion: reduce){.orb,.core,.ring,.w{animation:none}}
+</style>
+</helmet>
+<div class="frame">
+<div class="face">
+<!-- The target curves along the top: a straight line this wide fits only below y 88. -->
+<svg width="456" height="456" viewBox="0 0 456 456" style="position:absolute;inset:0">
+<defs><path id="toArc" d="M 74.0 120.2 A 188 188 0 0 1 382.0 120.2" fill="none"></path></defs>
+<text text-anchor="middle"><textPath href="#toArc" startOffset="50%"><tspan class="t-body-m" style="fill:var(--on-surface-var);color:var(--on-surface-var)">To</tspan><tspan class="t-title-s" dx="10" style="fill:var(--on-surface);color:var(--on-surface)">Watch summary route</tspan></textPath></text>
+</svg>
+<!-- The orb fills the space between the target and the transcript: 100 px, centered at y 106. -->
+<div style="position:absolute;left:50%;top:106px;width:0;height:0">
+<div class="ring" style="position:absolute;left:-61px;top:-61px;width:122px;height:122px;box-sizing:border-box;border-radius:50%;border:4px solid color-mix(in srgb,var(--mine-tx) 50%,transparent)"></div>
+<div class="ring" style="animation-delay:1.2s;position:absolute;left:-61px;top:-61px;width:122px;height:122px;box-sizing:border-box;border-radius:50%;border:4px solid color-mix(in srgb,var(--mine-tx) 50%,transparent)"></div>
+<div class="orb" style="position:absolute;left:-50px;top:-50px;width:100px;height:100px;border-radius:50%;overflow:hidden;background:radial-gradient(circle at 35% 30%,var(--mine-soft) 0%,var(--mine) 45%,var(--mine-deep) 100%);box-shadow:0 0 40px color-mix(in srgb,var(--mine) 50%,transparent)">
+<div class="core" style="position:absolute;inset:-20%;background:conic-gradient(from 0deg,color-mix(in srgb,var(--mine-hi) 0%,transparent),color-mix(in srgb,var(--mine-hi) 28%,transparent),color-mix(in srgb,var(--mine-hi) 0%,transparent) 40%,color-mix(in srgb,var(--mine-soft) 35%,transparent) 70%,color-mix(in srgb,var(--mine-hi) 0%,transparent))"></div>
+</div>
+</div>
+<div data-g="transcript" class="t-voice" style="position:absolute;left:28px;right:28px;top:170px;text-align:center;color:var(--on-surface)">
+<sc-for list="{{words}}" as="wd" hint-placeholder-count="8"><span class="w" style="{{wd.style}}">{{wd.text}}</span> </sc-for>
+</div>
+<!-- The Wear AlertDialog pair, gap 3% of the screen width, its center 122 px below the face center. -->
+<div style="position:absolute;left:0;right:0;bottom:46px;display:flex;justify-content:center;align-items:center;gap:14px">
+<button type="button" aria-label="Cancel" style="width:120px;height:120px;padding:0;border-radius:36px;border:none;background:var(--surface);display:flex;align-items:center;justify-content:center">
+<svg width="48" height="48" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18" stroke-width="2.5" stroke-linecap="round" style="stroke:var(--on-surface)"></path></svg>
+</button>
+<button type="button" aria-label="Send now" style="width:126px;height:108px;padding:0;border-radius:50%;border:none;background:var(--mine);display:flex;align-items:center;justify-content:center;transform:rotate(-45deg)">
+<svg width="52" height="52" viewBox="0 0 24 24" aria-hidden="true" style="transform:rotate(45deg)"><path d="M5 12h12M12 6l6 6-6 6" fill="none" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" style="stroke:var(--on-mine)"></path></svg>
+</button>
+</div>
+</div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":560,"height":560}}'>
+class Component extends DCLogic {
+  renderVals() {
+    const said = 'looks good, run clippy and then commit'.split(' ');
+    const words = said.map((t, i) => ({ text: t, style: 'animation-delay:' + (200 + i * 260) + 'ms;' + (i === said.length - 1 ? 'color:var(--mine-tx)' : '') }));
+    return { words };
+  }
+}
+</script>
+</body>
+</html>

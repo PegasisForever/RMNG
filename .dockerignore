@@ -31,6 +31,10 @@ docs/
 !docs/CLI.md
 .claude/
 
+# The Wear OS watch app and its phone companion (a Gradle project). No image build uses it, and
+# its Gradle output runs to hundreds of MB. Root-anchored, like /scripts/ below.
+/watch/
+
 # Repo-root scripts. Host-only convenience wrappers (publish-server.sh,
 # publish-template.sh): run on the host, never consumed by an image
 # build, so they stay out of the context. Root-anchored (leading `/`) so it excludes this

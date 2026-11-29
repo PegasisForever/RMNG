@@ -1,0 +1,197 @@
+[
+  {
+    "id": "alice@example.com|00000000-0000-0000-0000-000000000001",
+    "email": "alice@example.com",
+    "provider": "claude",
+    "active": false,
+    "assignable": true,
+    "lastUpdated": 1795931819117,
+    "sevenDay": {
+      "pct": 38.0,
+      "resetsAt": "2026-12-05T15:00:00.057869+00:00"
+    },
+    "fable": {
+      "pct": 13.0,
+      "resetsAt": "2026-12-05T15:00:00.058025+00:00"
+    },
+    "resetCredits": 2,
+    "resetDetail": "One full limit reset (November 2026): 1 of 1 left, until 2026-12-10\nNew model launch: one Fable reset for Max, Team Premium and Enterprise Premium: 1 of 1 left, until 2027-03-09"
+  },
+  {
+    "id": "bob@example.com|00000000-0000-0000-0000-000000000002",
+    "email": "bob@example.com",
+    "provider": "claude",
+    "active": false,
+    "assignable": true,
+    "lastUpdated": 1795931819694,
+    "sevenDay": {
+      "pct": 100.0,
+      "resetsAt": "2026-11-30T03:59:59.637563+00:00"
+    },
+    "fable": {
+      "pct": 53.0,
+      "resetsAt": "2026-11-30T03:59:59.637705+00:00"
+    },
+    "resetCredits": 1,
+    "resetDetail": "One full limit reset (November 2026): 0 of 1 left, until 2026-12-10\nNew model launch: one Fable reset for Max, Team Premium and Enterprise Premium: 1 of 1 left, until 2027-03-09"
+  },
+  {
+    "id": "carol@example.com|00000000-0000-0000-0000-000000000003",
+    "email": "carol@example.com",
+    "provider": "claude",
+    "active": false,
+    "assignable": true,
+    "lastUpdated": 1795931820237,
+    "sevenDay": {
+      "pct": 2.0,
+      "resetsAt": "2026-12-06T00:00:00.195161+00:00"
+    },
+    "fable": {
+      "pct": 0.0,
+      "resetsAt": "2026-12-06T00:00:00+00:00"
+    },
+    "resetCredits": 1,
+    "resetDetail": "One full limit reset (November 2026): 1 of 1 left, until 2026-12-10\nNew model launch: one Fable reset for Max, Team Premium and Enterprise Premium: 0 of 1 left, until 2027-03-09"
+  },
+  {
+    "id": "dave@example.com|00000000-0000-0000-0000-000000000004",
+    "email": "dave@example.com",
+    "provider": "claude",
+    "active": false,
+    "assignable": true,
+    "lastUpdated": 1795931820816,
+    "sevenDay": {
+      "pct": 96.0,
+      "resetsAt": "2026-12-03T07:59:59.767543+00:00"
+    },
+    "fable": {
+      "pct": 24.0,
+      "resetsAt": "2026-12-03T07:59:59.767804+00:00"
+    },
+    "resetCredits": 1,
+    "resetDetail": "One full limit reset (November 2026): 0 of 1 left, until 2026-12-10\nNew model launch: one Fable reset for Max, Team Premium and Enterprise Premium: 1 of 1 left, until 2027-03-09"
+  },
+  {
+    "id": "erin@example.com|00000000-0000-0000-0000-000000000005",
+    "email": "erin@example.com",
+    "provider": "claude",
+    "active": false,
+    "assignable": true,
+    "lastUpdated": 1795931821378,
+    "sevenDay": {
+      "pct": 97.0,
+      "resetsAt": "2026-11-30T20:00:00.329117+00:00"
+    },
+    "fable": {
+      "pct": 10.0,
+      "resetsAt": "2026-11-30T20:00:00.329243+00:00"
+    },
+    "resetCredits": 1,
+    "resetDetail": "One full limit reset (November 2026): 0 of 1 left, until 2026-12-10\nNew model launch: one Fable reset for Max, Team Premium and Enterprise Premium: 1 of 1 left, until 2027-03-09"
+  },
+  {
+    "id": "frank@example.com|00000000-0000-0000-0000-000000000006",
+    "email": "frank@example.com",
+    "provider": "claude",
+    "active": false,
+    "assignable": true,
+    "lastUpdated": 1795931821927,
+    "sevenDay": {
+      "pct": 98.0,
+      "resetsAt": "2026-12-02T00:59:59.875864+00:00"
+    },
+    "fable": {
+      "pct": 5.0,
+      "resetsAt": "2026-12-02T00:59:59.875991+00:00"
+    },
+    "resetCredits": 1,
+    "resetDetail": "One full limit reset (November 2026): 0 of 1 left, until 2026-12-10\nNew model launch: one Fable reset for Max, Team Premium and Enterprise Premium: 1 of 1 left, until 2027-03-09"
+  },
+  {
+    "id": "grace@example.com|00000000-0000-0000-0000-000000000007",
+    "email": "grace@example.com",
+    "provider": "claude",
+    "active": false,
+    "assignable": true,
+    "lastUpdated": 1795931822503,
+    "sevenDay": {
+      "pct": 99.0,
+      "resetsAt": "2026-12-02T22:00:00.445035+00:00"
+    },
+    "fable": {
+      "pct": 19.0,
+      "resetsAt": "2026-12-02T22:00:00.445176+00:00"
+    },
+    "resetCredits": 2,
+    "resetDetail": "One full limit reset (November 2026): 0 of 1 left, until 2026-12-10\nNew model launch: one Fable reset for Max, Team Premium and Enterprise Premium: 1 of 1 left, until 2027-03-09\nNew model launch: one more Fable reset at 6 months' tenure: 1 of 1 left, until 2027-03-09"
+  },
+  {
+    "id": "heidi@example.com|00000000-0000-0000-0000-000000000008",
+    "email": "heidi@example.com",
+    "provider": "claude",
+    "active": false,
+    "assignable": true,
+    "lastUpdated": 1795931823103,
+    "sevenDay": {
+      "pct": 98.0,
+      "resetsAt": "2026-12-03T06:00:00.027418+00:00"
+    },
+    "fable": {
+      "pct": 23.0,
+      "resetsAt": "2026-12-03T06:00:00.027551+00:00"
+    },
+    "resetCredits": 1,
+    "resetDetail": "One full limit reset (November 2026): 0 of 1 left, until 2026-12-10\nNew model launch: one Fable reset for Max, Team Premium and Enterprise Premium: 1 of 1 left, until 2027-03-09"
+  },
+  {
+    "id": "ivan@example.com|00000000-0000-0000-0000-000000000009",
+    "email": "ivan@example.com",
+    "provider": "claude",
+    "active": false,
+    "assignable": true,
+    "lastUpdated": 1795931823697,
+    "sevenDay": {
+      "pct": 96.0,
+      "resetsAt": "2026-12-04T16:59:59.627646+00:00"
+    },
+    "fable": {
+      "pct": 9.0,
+      "resetsAt": "2026-12-04T16:59:59.627792+00:00"
+    },
+    "resetCredits": 2,
+    "resetDetail": "One full limit reset (November 2026): 1 of 1 left, until 2026-12-10\nNew model launch: one Fable reset for Max, Team Premium and Enterprise Premium: 1 of 1 left, until 2027-03-09"
+  },
+  {
+    "id": "judy@example.com|00000000-0000-0000-0000-00000000000a",
+    "email": "judy@example.com",
+    "provider": "claude",
+    "active": false,
+    "assignable": false,
+    "error": "refresh token rejected (invalid_grant)",
+    "stale": true,
+    "lastUpdated": 1795845238606,
+    "sevenDay": {
+      "pct": 100.0,
+      "resetsAt": "2026-11-29T09:59:59.548541+00:00"
+    },
+    "fable": {
+      "pct": 0.0,
+      "resetsAt": "2026-11-29T10:00:00+00:00"
+    },
+    "resetCredits": 2,
+    "resetDetail": "One full limit reset (November 2026): 1 of 1 left, until 2026-12-10\nNew model launch: one Fable reset for Max, Team Premium and Enterprise Premium: 1 of 1 left, until 2027-03-09"
+  },
+  {
+    "id": "codex:00000000-0000-0000-0000-00000000000b",
+    "email": "mallory@example.com",
+    "provider": "codex",
+    "active": false,
+    "assignable": true,
+    "lastUpdated": 1795931981758,
+    "sevenDay": {
+      "pct": 89.0,
+      "resetsAt": "2026-12-02T12:21:59Z"
+    },
+    "resetCredits": 2
+  }
+]

@@ -5,8 +5,10 @@ import { fn } from "storybook/test";
 import { chatLocale, chatMessages, chatNow } from "~/components/__fixtures__/chat";
 import { cloneIdle, cloneWorking } from "~/components/__fixtures__/clones";
 import { makeNotesBlocks } from "~/components/__fixtures__/notes";
+import { sessionsList, sessionsNow } from "~/components/__fixtures__/sessions";
 import { teamLabels, teamStates, ticketDetailed, ticketSubIssue } from "~/components/__fixtures__/tickets";
 import { ChatView } from "~/components/ChatView";
+import { SessionsView } from "~/components/SessionsView";
 import { NotesEditorView } from "~/components/NotesEditorView";
 import TicketDescription from "~/components/TicketDescription";
 import { TicketPanel } from "~/components/TicketPanel";
@@ -15,7 +17,7 @@ import { SIDE_DEFAULT } from "~/lib/sidePanelWidth";
 
 import { FakeDesktop } from "../__fixtures__/desktop";
 import { DESKTOP } from "../__fixtures__/screen";
-import { NotesView } from "./NotesView";
+import { type AssistantMode, NotesView } from "./NotesView";
 import { CONTROL_PANEL_BACKDROP } from "./ui";
 import { SidePanels, sideWidthPx } from "./WideLayout";
 
@@ -56,6 +58,7 @@ function Side({
 }) {
   const [blocks] = useState(makeNotesBlocks);
   const [width, setWidth] = useState(sideWidthPx(DESKTOP.width, SIDE_DEFAULT));
+  const [assistantMode, setAssistantMode] = useState<AssistantMode>("assistant");
   const clone = archived ? { ...cloneIdle, archived: true } : cloneWorking;
   const notes = (
     <NotesEditorView
@@ -88,6 +91,9 @@ function Side({
           locale={chatLocale}
         />
       }
+      sessions={<SessionsView sessions={sessionsList} now={sessionsNow} onOpen={fn()} />}
+      assistantMode={assistantMode}
+      onAssistantMode={setAssistantMode}
       onBackToScreen={archived ? fn() : undefined}
     />
   );
@@ -122,7 +128,8 @@ const meta = {
 export default meta;
 type Story = StoryObj<typeof meta>;
 
-/** The clone's notes (the real editor) over its assistant (the real chat). */
+/** The clone's notes (the real editor) over its assistant (the real chat). The switch over the
+ *  chat shows the clone's agent sessions in its place. */
 export const NotesAndAssistant: Story = {};
 
 /** A clone made from a ticket: its ticket fills the notes card, with no name over it. */

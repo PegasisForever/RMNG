@@ -3,7 +3,8 @@
 `rmng` — the fleet-management CLI for the RMNG control-server. Uniform **noun → verb**:
 `rmng <noun> <verb> [<clone>] [flags]`. Nouns: `clone` (the fleet unit — `ls`, `create`,
 `fork`, `rm`, `archive`, `restore`, `rebase`, `ssh`, `exec`, `self`, `select`), `account`
-(`ls|swap|rm`), `op` (`ls|wait`), `ledger` (`search|read`), `board` (`ls|move`), and
+(`ls|swap|rm`), `op` (`ls|wait`), `ledger` (`search|read`), `session` (`ls|tail|send|keys`,
+the live agent sessions inside a clone), `board` (`ls|move`), and
 `desktop <clone> <verb>` (computer use); `rmng guide` prints the full guide. `clone create`
 has one kind for each tab of the web app's "New clone" dialog: `ticket`, `new-ticket`,
 `no-ticket`, `template`. The two ticket kinds call `api.linear.app` themselves

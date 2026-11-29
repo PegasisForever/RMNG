@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  The palette tokens the drawables use. They copy RmngColors (ui/Theme.kt), the one palette of
+  the app, because a drawable cannot read Kotlin. PaletteResourcesTest keeps them equal.
+-->
+<resources>
+    <color name="rmng_surface">#FF303030</color>
+    <color name="rmng_claude">#FFD97757</color>
+</resources>

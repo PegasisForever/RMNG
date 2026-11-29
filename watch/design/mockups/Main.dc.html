@@ -1,0 +1,193 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Fleet: bezel ring</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Google+Sans+Code:wght@300..800&amp;family=Roboto+Flex:opsz,wdth,wght@8..144,100..125,300..800&amp;display=swap" rel="stylesheet">
+<style>
+:root{
+--board:#111111;--bezel:#242424;--bezel-rim:#3A3A3A;
+--bg:#000000;--track:#1A1A1A;--surface-low:#262626;--surface:#303030;
+--on-surface:#F1F1F1;--on-surface-var:#C6C6C6;
+--work:#3B82F6;--work-tx:#93C5FD;--work-hi:#DBEAFE;
+--idle:#737373;
+--wait:#F59E0B;--wait-tx:#FCD34D;--wait-fill:#FBBF24;--wait-deep:#3B2805;
+--off:#A855F7;--off-tx:#D8B4FE;
+--attn:#F43F5E;--attn-hi:#FB7185;--attn-tx:#FDA4AF;--attn-deep:#4C0519;--on-attn-deep:#FFE4E6;
+--mine:#10B981;--on-mine:#022C22;--mine-tx:#6EE7B7;--mine-soft:#A7F3D0;--mine-hi:#D1FAE5;--mine-deep:#064E3B;--on-mine-deep:#ECFDF5;
+--claude:#D97757;
+--font:'Roboto Flex',Roboto,'Segoe UI',system-ui,Arial,sans-serif;
+--font-code:'Google Sans Code','Roboto Mono',ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;
+}
+/* Device scale: the 456 px face is a 228 dp watch screen at 2 px per dp. Every size below is sp or dp times 2. */
+body{margin:0;background:var(--board)}
+a{color:var(--work-tx)}a:hover{color:var(--work-hi)}
+.t-num-display{font:760 168px/168px var(--font);font-stretch:110%;font-variant-numeric:tabular-nums}
+.t-num-xl{font:760 120px/120px var(--font);font-stretch:110%;font-variant-numeric:tabular-nums}
+.t-num-xs{font:750 48px/48px var(--font);font-stretch:100%;font-variant-numeric:tabular-nums}
+.t-voice{font:500 40px/52px var(--font);font-stretch:110%;letter-spacing:.4px;text-wrap:balance}
+.t-title-l{font:600 36px/44px var(--font);font-stretch:110%;letter-spacing:.4px}
+.t-read{font:450 36px/48px var(--font);font-stretch:110%;letter-spacing:.4px}
+.t-title-m{font:550 32px/36px var(--font);font-stretch:110%;letter-spacing:.8px}
+.t-body-l{font:450 32px/36px var(--font);font-stretch:110%;letter-spacing:.8px}
+.t-label-m{font:500 30px/36px var(--font);font-stretch:110%;letter-spacing:.8px}
+.t-bubble{font:450 30px/40px var(--font);font-stretch:110%;letter-spacing:.8px}
+.t-title-s{font:550 28px/32px var(--font);font-stretch:110%;letter-spacing:.8px}
+.t-body-m{font:450 28px/32px var(--font);font-stretch:110%;letter-spacing:.8px}
+.t-label-s{font:500 26px/32px var(--font);font-stretch:110%;letter-spacing:.8px}
+.t-body-s{font:500 24px/28px var(--font);font-stretch:110%;letter-spacing:.8px}
+.t-arc{font:599 30px/36px var(--font);font-stretch:100%;letter-spacing:1.2px}
+.t-code{font:450 26px/32px var(--font-code);letter-spacing:0}
+.n{font-weight:650;font-variant-numeric:tabular-nums}
+.frame{width:560px;height:560px;display:flex;align-items:center;justify-content:center;background:var(--board);font-family:var(--font);color:var(--on-surface)}
+.face{position:relative;width:456px;height:456px;border-radius:50%;background:var(--bg);overflow:hidden;box-shadow:0 0 0 10px var(--bezel),0 0 0 11px var(--bezel-rim),0 30px 60px color-mix(in srgb,var(--bg) 60%,transparent)}
+@keyframes comet{from{stroke-dashoffset:0}to{stroke-dashoffset:var(--travel)}}
+@keyframes breathe{0%,100%{opacity:.55;stroke-width:12px}50%{opacity:1;stroke-width:16px}}
+@keyframes ripple{0%{r:200px;opacity:.7;stroke-width:6px}70%{opacity:0}100%{r:120px;opacity:0;stroke-width:2px}}
+@keyframes roll{0%,40%{transform:translateY(0)}50%,90%{transform:translateY(-1em)}100%{transform:translateY(0)}}
+@keyframes spin{to{transform:rotate(360deg)}}
+@keyframes rise{from{transform:translateY(48px);opacity:0}to{transform:translateY(0);opacity:1}}
+@keyframes dotpulse{0%,100%{box-shadow:0 0 0 0 color-mix(in srgb,var(--attn) 55%,transparent)}50%{box-shadow:0 0 0 10px color-mix(in srgb,var(--attn) 0%,transparent)}}
+.comet{animation:comet 1.6s linear infinite}
+.breathe{animation:breathe 2.4s ease-in-out infinite}
+.ripple{animation:ripple 4s cubic-bezier(.2,0,0,1) infinite}
+.roll{animation:roll 6s cubic-bezier(.34,1.56,.64,1) infinite}
+.spin{animation:spin 1.6s linear infinite;transform-origin:50% 50%}
+.row{animation:rise .56s cubic-bezier(.05,.7,.1,1) both}
+.attn{animation:dotpulse 2.4s ease-in-out infinite}
+@media (prefers-reduced-motion: reduce){.comet,.breathe,.ripple,.roll,.spin,.row,.attn{animation:none}}
+/* A list item: the slot holds its transformed height, the card scales from its top (SurfaceTransformation). */
+.slot{position:absolute;left:52px;width:352px}
+.card{box-sizing:border-box;height:var(--h);display:flex;align-items:flex-start;gap:24px;padding:20px 40px 20px 36px;border-radius:52px;transform-origin:50% 0}
+.lines{display:flex;flex-direction:column;gap:4px;min-width:0}
+/* The dot sits on the first line, so a two-line title keeps its dot in view. */
+.dot{flex:none;width:24px;height:24px;margin-top:6px}
+</style>
+</helmet>
+<div class="frame">
+<div class="face">
+<svg width="456" height="456" viewBox="52 52 456 456" style="position:absolute;inset:0" aria-hidden="true">
+<circle cx="280" cy="280" r="200" fill="none" stroke-width="16" style="stroke:var(--track)"></circle>
+<sc-for list="{{segments}}" as="s" hint-placeholder-count="9">
+<circle cx="280" cy="280" r="200" fill="none" stroke-width="12" stroke-linecap="round" stroke-dasharray="{{s.dash}}" transform="{{s.rot}}" class="{{s.cls}}" style="{{s.paint}}"></circle>
+<sc-if value="{{s.working}}" hint-placeholder-val="{{ false }}">
+<circle cx="280" cy="280" r="200" fill="none" stroke-width="12" stroke-linecap="round" stroke-dasharray="36 4000" transform="{{s.rot}}" class="comet" style="{{s.travel}}" opacity=".85"></circle>
+</sc-if>
+</sc-for>
+<circle cx="280" cy="280" r="200" fill="none" class="ripple" style="stroke:var(--attn);opacity:0"></circle>
+</svg>
+<svg width="456" height="456" viewBox="0 0 456 456" style="position:absolute;inset:0">
+<!-- The time sits on a curve inside the ring: baseline radius 154, from 50 degrees left of 12 o'clock to 50 degrees right. -->
+<defs><path id="timeArc" d="M 110.0 129.0 A 154 154 0 0 1 346.0 129.0" fill="none"></path></defs>
+<text class="t-arc" text-anchor="middle" style="fill:var(--on-surface-var);color:var(--on-surface-var)"><textPath href="#timeArc" startOffset="50%">10:09</textPath></text>
+</svg>
+<!-- The list scrolls inside the ring: a lens of radius 188 that fades out over its last 8 px. -->
+<div data-g="list" style="position:absolute;inset:0;-webkit-mask:radial-gradient(circle at 228px 228px,var(--bg) 180px,transparent 188px);mask:radial-gradient(circle at 228px 228px,var(--bg) 180px,transparent 188px)">
+<div data-g="header" style="position:absolute;top:{{header.top}};left:0;right:0;display:flex;flex-direction:column;align-items:center">
+<div class="t-num-xl" style="height:1em;overflow:hidden;color:var(--attn-hi)">
+<!-- The static style shows the current count, 2. The running roll overrides it. -->
+<div class="roll" style="display:flex;flex-direction:column;transform:translateY(-1em)"><span>1</span><span>2</span></div>
+</div>
+<div class="t-title-m" style="margin-top:{{header.gap1}};color:var(--attn-tx)">need you</div>
+<div class="t-body-m" style="margin-top:{{header.gap2}};color:var(--on-surface-var);white-space:nowrap"><span style="color:var(--work-tx)"><span class="n">4</span> working</span> · <span class="n">2</span> idle · <span style="color:var(--off-tx)"><span class="n">1</span> offline</span></div>
+</div>
+<div class="slot" data-g="row-attn" style="{{r0.slot}}">
+<div class="row" style="animation-delay:0ms">
+<div class="card" style="{{r0.card}};background:var(--attn-deep)">
+<span class="attn dot" style="border-radius:50%;background:var(--attn);{{r0.content}}"></span>
+<div class="lines" style="{{r0.content}}">
+<span class="t-title-m" style="color:var(--on-attn-deep)">Fix login redirect</span>
+<span class="t-label-s" style="color:var(--attn-tx)">WE-142 · stopped 2 min ago</span>
+</div>
+</div>
+</div>
+</div>
+<div class="slot" data-g="row-work" style="{{r1.slot}}">
+<div class="row" style="animation-delay:28ms">
+<div class="card" style="{{r1.card}};background:var(--surface)">
+<span class="dot" style="position:relative;{{r1.content}}">
+<span style="position:absolute;inset:6px;border-radius:50%;background:var(--work)"></span>
+<svg class="spin" width="24" height="24" viewBox="0 0 24 24" style="position:absolute;inset:0" aria-hidden="true"><circle cx="12" cy="12" r="10.5" fill="none" stroke-width="3" stroke-dasharray="20 80" stroke-linecap="round" style="stroke:var(--work-tx)"></circle></svg>
+</span>
+<div class="lines" style="{{r1.content}}">
+<span class="t-title-m" style="color:var(--on-surface)">Ledger tail for workflows</span>
+<span class="t-code" style="color:var(--work-tx)">⚙ cargo test -p ledger</span>
+</div>
+</div>
+</div>
+</div>
+<!-- The idle row is 116 px (58 dp) so that at scale 0.84 it is still 97 px, over the 48 dp (96 px) touch target.
+     Its one line is centered: 40 px above and below. -->
+<div class="slot" data-g="row-idle" style="{{r2.slot}}">
+<div style="transform:scale(.84);transform-origin:50% 0">
+<div class="row" style="animation-delay:56ms">
+<div class="card" style="{{r2.card}};padding-top:40px;padding-bottom:40px;background:var(--surface-low)">
+<span class="dot" style="border-radius:50%;background:var(--idle);{{r2.content}}"></span>
+<span class="t-title-m" style="font-weight:500;color:var(--on-surface-var);{{r2.content}}">Pixel Watch client</span>
+</div>
+</div>
+</div>
+</div>
+</div>
+</div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":560,"height":560}}'>
+class Component extends DCLogic {
+  renderVals() {
+    const states = ['attn','attn','work','work','work','work','idle','idle','off'];
+    const colors = { attn: 'var(--attn)', work: 'var(--work)', idle: 'var(--idle)', off: 'var(--off)' };
+    const r = 200, C = 2 * Math.PI * r, n = states.length, step = 360 / n, gap = 2.5;
+    const len = C * (step - gap) / 360;
+    const segments = states.map((st, i) => ({
+      paint: 'stroke:' + colors[st],
+      dash: len.toFixed(1) + ' ' + C.toFixed(1),
+      rot: 'rotate(' + (-90 + i * step + gap / 2).toFixed(2) + ' 280 280)',
+      cls: st === 'attn' ? 'breathe' : '',
+      working: st === 'work',
+      travel: 'stroke:var(--work-hi);--travel:-' + (len - 36).toFixed(1) + 'px;animation-delay:' + (i * 0.37).toFixed(2) + 's'
+    }));
+    // TransformingLazyColumn at rest, scrolled to the top. Item heights are the measured
+    // heights of the cards (px). Spacing 4 dp. Each item's scale and alpha come from
+    // rememberTransformationSpec() (Wear Compose Material 3 1.7.2) on a 228 dp screen.
+    const bez = (x1, y1, x2, y2) => (t) => {
+      const cx = 3 * x1, bx = 3 * (x2 - x1) - cx, ax = 1 - cx - bx, cy = 3 * y1, by = 3 * (y2 - y1) - cy, ay = 1 - cy - by;
+      const X = (u) => ((ax * u + bx) * u + cx) * u, Y = (u) => ((ay * u + by) * u + cy) * u;
+      let lo = 0, hi = 1, u = t;
+      for (let i = 0; i < 50; i++) { if (X(u) < t) lo = u; else hi = u; u = (lo + hi) / 2; }
+      return Y(u);
+    };
+    const L = (x, y, t) => x + (y - x) * t, IL = (x, y, v) => Math.min(1, Math.max(0, (v - x) / (y - x)));
+    const k = (228 - 192) / (240 - 192);
+    const spec = { minEl: L(.2, .15, k), maxEl: L(.6, .45, k), minTA: L(.35, .4, k), maxTA: L(.55, .6, k), scale: L(.7, .6, k), alpha: .5, ease: bez(.3, 0, .7, 1) };
+    const tlc = (top, h) => {
+      const t = top / 456, b = (top + h) / 456, rel = b - t;
+      const line = Math.min(L(spec.minTA, spec.maxTA, IL(spec.minEl, spec.maxEl, rel)), (1 + rel) / 2);
+      const e = spec.ease(Math.min(1, Math.max(0, b < 1 - t ? b / line : (1 - t) / line)));
+      return { scale: L(spec.scale, 1, e), alpha: L(spec.alpha, 1, e) };
+    };
+    const header = { top: 80, gap1: 4, gap2: 6, height: 198, pad: 16 };
+    const heights = [180, 180, 116];
+    let y = header.top + header.height + header.pad + 8;
+    const rows = heights.map((h) => {
+      const t = tlc(y, h), th = Math.ceil(t.scale * h);
+      const row = { top: y, h, th, scale: t.scale, alpha: t.alpha,
+        // A slot that starts below the face is below the fold: kept for the scroll, not drawn.
+        slot: 'top:' + y + 'px;height:' + th + 'px;--h:' + h + 'px' + (y >= 456 ? ';visibility:hidden' : ''),
+        card: 'transform:scale(' + t.scale.toFixed(3) + ');opacity:' + t.alpha.toFixed(3),
+        content: 'opacity:' + t.alpha.toFixed(3) };
+      y += th + 8;
+      return row;
+    });
+    return { segments, header: { top: header.top + "px", gap1: header.gap1 + "px", gap2: header.gap2 + "px" }, r0: rows[0], r1: rows[1], r2: rows[2] };
+  }
+}
+</script>
+</body>
+</html>

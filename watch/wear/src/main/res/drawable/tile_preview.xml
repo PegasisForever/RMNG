@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Tile picker preview: a large attention count over the working and idle bars. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="192dp"
+    android:height="192dp"
+    android:viewportWidth="192"
+    android:viewportHeight="192">
+    <path
+        android:fillColor="@color/rmng_bg"
+        android:pathData="M96,0a96,96 0,1 1,0 192a96,96 0,1 1,0 -192z" />
+    <path
+        android:fillColor="@color/rmng_attn_hi"
+        android:pathData="M70,52h20v52h-20z" />
+    <path
+        android:fillColor="@color/rmng_work"
+        android:pathData="M100,60h34v10h-34z" />
+    <path
+        android:fillColor="@color/rmng_idle"
+        android:pathData="M100,80h26v10h-26z" />
+    <path
+        android:fillColor="@color/rmng_on_surface_var"
+        android:pathData="M56,116h80v8h-80zM64,130h64v8h-64z" />
+    <path
+        android:fillColor="@color/rmng_surface"
+        android:pathData="M60,152h72a14,14 0,0 1,0 28h-72a14,14 0,0 1,0 -28z" />
+</vector>

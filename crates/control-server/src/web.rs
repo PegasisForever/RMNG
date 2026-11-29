@@ -103,6 +103,20 @@ pub fn router(app: App) -> Router {
         .route("/api/hosts/:id/unarchive", post(unarchive))
         .route("/api/hosts/:id/mcp", post(clone_mcp))
         .route("/api/hosts/:id/exec", post(clone_exec))
+        .route("/api/hosts/:id/screenshot.jpg", get(screenshot_jpg))
+        // A clone's live agent sessions, their transcripts, and text into one (see
+        // `crate::sessions`).
+        .route("/api/hosts/:id/sessions", get(crate::sessions::list))
+        .route("/api/hosts/:id/sessions/:sid", get(crate::sessions::detail))
+        .route("/api/hosts/:id/sessions/:sid/events", get(crate::sessions::events))
+        .route("/api/hosts/:id/sessions/:sid/message", post(crate::sessions::message))
+        .route("/api/hosts/:id/sessions/:sid/keys", post(crate::sessions::keys))
+        // The watch: a small fleet summary and its stream, plus mark seen and one-clone mute,
+        // neither of which changes what the desk shows (see `crate::watch`).
+        .route("/api/watch", get(crate::watch::get))
+        .route("/api/watch/events", get(crate::watch::events))
+        .route("/api/hosts/:id/seen", post(crate::watch::seen))
+        .route("/api/clones/:id/mute", post(crate::watch::mute))
         .route("/api/self", get(clone_self))
         // Claude + Codex accounts. The server owns each account's OAuth refresh lifecycle and
         // pushes only short-lived access tokens into clones; these twelve are symmetric across
@@ -606,6 +620,100 @@ async fn clone_mcp(
         .await
         .map_err(|e| (StatusCode::BAD_GATEWAY, e))?;
     Ok(Json(content))
+}
+
+#[derive(Deserialize)]
+struct ScreenshotQuery {
+    #[serde(default)]
+    monitor: Option<u32>,
+    #[serde(default)]
+    w: Option<u32>,
+    #[serde(default)]
+    h: Option<u32>,
+}
+
+/// The largest even size inside `w`x`h` with the aspect ratio of a `nw`x`nh` monitor, never
+/// above the monitor's own size. The daemon's `resolution` limits each axis on its own and so
+/// stretches the picture, which is why the box is fitted here.
+fn fit_box(nw: u32, nh: u32, w: u32, h: u32) -> (u32, u32) {
+    let even = |v: u64| ((v as u32) & !1).max(2);
+    if nw == 0 || nh == 0 {
+        return (even(w as u64), even(h as u64));
+    }
+    let (nw, nh, w, h) = (nw as u64, nh as u64, w as u64, h as u64);
+    // `a * b / c`, rounded half up, in integers so 229.5 is not read as 229.4999.
+    let scaled = |a: u64, b: u64, c: u64| (2 * a * b + c) / (2 * c);
+    if w * nh <= h * nw {
+        let w = w.min(nw);
+        (even(w), even(scaled(nh, w, nw)))
+    } else {
+        let h = h.min(nh);
+        (even(scaled(nw, h, nh)), even(h))
+    }
+}
+
+/// The id and native size of monitor `monitor` from the daemon's `list_monitors` reply: the one
+/// with that id, else the one at that index.
+fn monitor_size(content: &serde_json::Value, monitor: u32) -> Option<(u32, u32, u32)> {
+    let text = content.as_array()?.iter().find_map(|c| c["text"].as_str())?;
+    let list: Vec<serde_json::Value> = serde_json::from_str(text).ok()?;
+    let m = list
+        .iter()
+        .find(|m| m["id"].as_u64() == Some(monitor as u64))
+        .or_else(|| list.get(monitor as usize))?;
+    let dim = |k: &str, fallback: &str| {
+        m[k].as_u64().or_else(|| m[fallback].as_u64()).map(|v| v as u32)
+    };
+    // The daemon's `screenshot` finds a monitor by id, so a monitor found by its place in the
+    // list is asked for by its own id.
+    let id = m["id"].as_u64().map_or(monitor, |v| v as u32);
+    Some((id, dim("native_width", "width")?, dim("native_height", "height")?))
+}
+
+/// `GET /api/hosts/:id/screenshot.jpg?monitor=0&w=456&h=456`: one monitor as a JPEG, scaled to
+/// fit the `w`x`h` box with its aspect ratio kept (each defaults to the monitor's own size).
+/// Wraps the daemon MCP `screenshot` tool, so the codes are [`clone_mcp`]'s.
+async fn screenshot_jpg(
+    State(app): State<App>,
+    AxPath(id): AxPath<String>,
+    Query(q): Query<ScreenshotQuery>,
+) -> Result<Response, (StatusCode, String)> {
+    let host = clone_by_id(&app, &id).ok_or((StatusCode::NOT_FOUND, format!("no clone '{id}'")))?;
+    if host.headless {
+        return Err((StatusCode::CONFLICT, format!("clone '{id}' is headless (no desktop)")));
+    }
+    if host.archived {
+        return Err((
+            StatusCode::CONFLICT,
+            format!("clone '{id}' is archived; unarchive it first"),
+        ));
+    }
+    let monitor = q.monitor.unwrap_or(0);
+    let monitors = proxy_to_daemon(&app, &host, "list_monitors", &json!({}))
+        .await
+        .map_err(|e| (StatusCode::BAD_GATEWAY, e))?;
+    let (id_on_daemon, nw, nh) = monitor_size(&monitors, monitor)
+        .ok_or((StatusCode::NOT_FOUND, format!("clone '{id}' has no monitor {monitor}")))?;
+    let (w, h) = fit_box(nw, nh, q.w.unwrap_or(nw), q.h.unwrap_or(nh));
+    let args = json!({ "monitor": id_on_daemon, "resolution": format!("{w}x{h}") });
+    let content = proxy_to_daemon(&app, &host, "screenshot", &args)
+        .await
+        .map_err(|e| (StatusCode::BAD_GATEWAY, e))?;
+    let data = content
+        .as_array()
+        .and_then(|c| c.iter().find_map(|b| b["data"].as_str()))
+        .ok_or((StatusCode::BAD_GATEWAY, "the screenshot reply carried no image".to_string()))?;
+    let jpeg = B64
+        .decode(data)
+        .map_err(|e| (StatusCode::BAD_GATEWAY, format!("decoding the screenshot: {e}")))?;
+    Ok((
+        [
+            (header::CONTENT_TYPE, "image/jpeg"),
+            (header::CACHE_CONTROL, "no-store"),
+        ],
+        jpeg,
+    )
+        .into_response())
 }
 
 /// Proxy a desktop/window `tools/call` to a clone's clone-daemon MCP (dialed by container
@@ -2000,9 +2108,21 @@ fn clone_by_id(app: &App, id: &str) -> Option<wire::RmngClone> {
     app.store.get().hosts.into_iter().find(|h| h.id == id)
 }
 
-/// `GET /api/chat/:id` — current chat snapshot (busy + activity + messages).
-async fn chat_get(State(app): State<App>, AxPath(id): AxPath<String>) -> Response {
+#[derive(Deserialize, Default)]
+struct ChatQuery {
+    /// Only the last this many messages.
+    #[serde(default)]
+    tail: Option<usize>,
+}
+
+/// `GET /api/chat/:id?tail=N`: current chat snapshot (busy + activity + messages).
+async fn chat_get(
+    State(app): State<App>,
+    AxPath(id): AxPath<String>,
+    Query(q): Query<ChatQuery>,
+) -> Response {
     let (snapshot, _rx) = crate::chat::subscribe(&app, &id);
+    let snapshot = crate::chat::tail_snapshot(snapshot, q.tail);
     ([(header::CONTENT_TYPE, "application/json")], snapshot).into_response()
 }
 
@@ -2029,20 +2149,25 @@ async fn chat_send(
     Ok(StatusCode::ACCEPTED)
 }
 
-/// `GET /api/chat/:id/events` — per-clone chat SSE (snapshot + on change), plus the same
+/// `GET /api/chat/:id/events?tail=N`: per-clone chat SSE (snapshot + on change), plus the same
 /// named `ping` heartbeat as `/events` ([`sse_heartbeat`]).
 async fn chat_events(
     State(app): State<App>,
     AxPath(id): AxPath<String>,
+    Query(q): Query<ChatQuery>,
 ) -> Sse<impl Stream<Item = Result<Event, Infallible>>> {
     // The monitor follows running clones' chats; this covers an archived clone's history too.
     if let Some(host) = clone_by_id(&app, &id) {
         crate::chat::ensure_listener(&app, &host);
     }
     let (snapshot, rx) = crate::chat::subscribe(&app, &id);
+    let tail = q.tail;
+    let snapshot = crate::chat::tail_snapshot(snapshot, tail);
     let initial = futures::stream::once(async move { Ok(Event::default().data(snapshot)) });
-    let updates = BroadcastStream::new(rx)
-        .filter_map(|r| async move { r.ok().map(|json| Ok(Event::default().data(json))) });
+    let updates = BroadcastStream::new(rx).filter_map(move |r| async move {
+        r.ok()
+            .map(|json| Ok(Event::default().data(crate::chat::tail_snapshot(json, tail))))
+    });
     Sse::new(futures::stream::select(
         initial.chain(updates),
         sse_heartbeat(),
@@ -2387,6 +2512,59 @@ mod tests {
         };
         assert_eq!(r, 0);
         assert_eq!(value, NOTSENT_LOWAT);
+    }
+
+    /// The box keeps the monitor's aspect ratio, never upscales, and is even.
+    #[test]
+    fn a_screenshot_box_keeps_the_aspect_ratio() {
+        assert_eq!(fit_box(2560, 1440, 456, 456), (456, 256));
+        assert_eq!(fit_box(1440, 2560, 456, 456), (256, 456));
+        assert_eq!(fit_box(2560, 1440, 408, 408), (408, 230));
+        assert_eq!(fit_box(1920, 1080, 4000, 4000), (1920, 1080), "never above native");
+        assert_eq!(fit_box(3440, 1440, 480, 270), (480, 200));
+        let (w, h) = fit_box(1001, 999, 3, 3);
+        assert!(w % 2 == 0 && h % 2 == 0 && w >= 2 && h >= 2);
+    }
+
+    #[test]
+    fn a_monitor_size_is_read_from_list_monitors() {
+        let content = json!([{ "type": "text", "text": json!([
+            { "id": 0, "width": 1920, "height": 1080, "native_width": 2560, "native_height": 1440 },
+            { "id": 1, "width": 1080, "height": 1920, "native_width": 1440, "native_height": 2560 },
+        ]).to_string() }]);
+        assert_eq!(monitor_size(&content, 0), Some((0, 2560, 1440)));
+        assert_eq!(monitor_size(&content, 1), Some((1, 1440, 2560)));
+        assert_eq!(monitor_size(&content, 5), None);
+        // Ids that do not start at 0: monitor 0 is the first in the list, asked for by its id.
+        let renumbered = json!([{ "type": "text", "text": json!([
+            { "id": 1, "width": 1920, "height": 1080 },
+            { "id": 2, "width": 1280, "height": 720 },
+        ]).to_string() }]);
+        assert_eq!(monitor_size(&renumbered, 0), Some((1, 1920, 1080)));
+        assert_eq!(monitor_size(&renumbered, 2), Some((2, 1280, 720)));
+    }
+
+    #[test]
+    fn a_chat_tail_keeps_the_newest_messages() {
+        let snap = json!({ "busy": false, "messages": [{"id": "1"}, {"id": "2"}, {"id": "3"}], "scheduled": [] }).to_string();
+        let cut: serde_json::Value = serde_json::from_str(&crate::chat::tail_snapshot(snap.clone(), Some(2))).unwrap();
+        assert_eq!(cut["messages"], json!([{"id": "2"}, {"id": "3"}]));
+        assert_eq!(crate::chat::tail_snapshot(snap.clone(), None), snap);
+        let all: serde_json::Value = serde_json::from_str(&crate::chat::tail_snapshot(snap, Some(10))).unwrap();
+        assert_eq!(all["messages"].as_array().unwrap().len(), 3);
+    }
+
+    #[tokio::test]
+    async fn a_screenshot_of_a_headless_or_unknown_clone_is_refused() {
+        let app = App::test_app();
+        app.store.mutate(|s| {
+            s.hosts = vec![wire::RmngClone { id: "h".into(), headless: true, managed: true, ..Default::default() }];
+        });
+        let q = || Query(ScreenshotQuery { monitor: None, w: Some(456), h: Some(456) });
+        let e = screenshot_jpg(State(app.clone()), AxPath("h".into()), q()).await.unwrap_err();
+        assert_eq!(e.0, StatusCode::CONFLICT);
+        let e = screenshot_jpg(State(app), AxPath("x".into()), q()).await.unwrap_err();
+        assert_eq!(e.0, StatusCode::NOT_FOUND);
     }
 
     fn test_app() -> App {

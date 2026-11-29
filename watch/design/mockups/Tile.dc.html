@@ -1,0 +1,103 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Tile</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Google+Sans+Code:wght@300..800&amp;family=Roboto+Flex:opsz,wdth,wght@8..144,100..125,300..800&amp;display=swap" rel="stylesheet">
+<style>
+:root{
+--board:#111111;--bezel:#242424;--bezel-rim:#3A3A3A;
+--bg:#000000;--track:#1A1A1A;--surface-low:#262626;--surface:#303030;
+--on-surface:#F1F1F1;--on-surface-var:#C6C6C6;
+--work:#3B82F6;--work-tx:#93C5FD;--work-hi:#DBEAFE;
+--idle:#737373;
+--wait:#F59E0B;--wait-tx:#FCD34D;--wait-fill:#FBBF24;--wait-deep:#3B2805;
+--off:#A855F7;--off-tx:#D8B4FE;
+--attn:#F43F5E;--attn-hi:#FB7185;--attn-tx:#FDA4AF;--attn-deep:#4C0519;--on-attn-deep:#FFE4E6;
+--mine:#10B981;--on-mine:#022C22;--mine-tx:#6EE7B7;--mine-soft:#A7F3D0;--mine-hi:#D1FAE5;--mine-deep:#064E3B;--on-mine-deep:#ECFDF5;
+--claude:#D97757;
+--font:'Roboto Flex',Roboto,'Segoe UI',system-ui,Arial,sans-serif;
+--font-code:'Google Sans Code','Roboto Mono',ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;
+}
+/* Device scale: the 456 px face is a 228 dp watch screen at 2 px per dp. Every size below is sp or dp times 2. */
+body{margin:0;background:var(--board)}
+a{color:var(--work-tx)}a:hover{color:var(--work-hi)}
+.t-num-display{font:760 168px/168px var(--font);font-stretch:110%;font-variant-numeric:tabular-nums}
+.t-num-xl{font:760 120px/120px var(--font);font-stretch:110%;font-variant-numeric:tabular-nums}
+.t-num-xs{font:750 48px/48px var(--font);font-stretch:100%;font-variant-numeric:tabular-nums}
+.t-voice{font:500 40px/52px var(--font);font-stretch:110%;letter-spacing:.4px;text-wrap:balance}
+.t-title-l{font:600 36px/44px var(--font);font-stretch:110%;letter-spacing:.4px}
+.t-read{font:450 36px/48px var(--font);font-stretch:110%;letter-spacing:.4px}
+.t-title-m{font:550 32px/36px var(--font);font-stretch:110%;letter-spacing:.8px}
+.t-body-l{font:450 32px/36px var(--font);font-stretch:110%;letter-spacing:.8px}
+.t-label-m{font:500 30px/36px var(--font);font-stretch:110%;letter-spacing:.8px}
+.t-bubble{font:450 30px/40px var(--font);font-stretch:110%;letter-spacing:.8px}
+.t-title-s{font:550 28px/32px var(--font);font-stretch:110%;letter-spacing:.8px}
+.t-body-m{font:450 28px/32px var(--font);font-stretch:110%;letter-spacing:.8px}
+.t-label-s{font:500 26px/32px var(--font);font-stretch:110%;letter-spacing:.8px}
+.t-body-s{font:500 24px/28px var(--font);font-stretch:110%;letter-spacing:.8px}
+.t-arc{font:599 30px/36px var(--font);font-stretch:100%;letter-spacing:1.2px}
+.t-code{font:450 26px/32px var(--font-code);letter-spacing:0}
+.n{font-weight:650;font-variant-numeric:tabular-nums}
+.frame{width:560px;height:560px;display:flex;align-items:center;justify-content:center;background:var(--board);font-family:var(--font);color:var(--on-surface)}
+.face{position:relative;width:456px;height:456px;border-radius:50%;background:var(--bg);overflow:hidden;box-shadow:0 0 0 10px var(--bezel),0 0 0 11px var(--bezel-rim),0 30px 60px color-mix(in srgb,var(--bg) 60%,transparent)}
+@keyframes sweep{from{stroke-dashoffset:var(--from)}to{stroke-dashoffset:0}}
+.s{animation:sweep 1s cubic-bezier(.05,.7,.1,1) both}
+@media (prefers-reduced-motion: reduce){.s{animation:none}}
+.who{display:flex;align-items:center;gap:20px}
+</style>
+</helmet>
+<div class="frame">
+<div class="face">
+<!-- One arc per state group, the same fleet as Main: 2 need you, 4 working, 2 idle, 1 offline. -->
+<svg width="456" height="456" viewBox="0 0 456 456" style="position:absolute;inset:0" aria-hidden="true">
+<sc-for list="{{arcs}}" as="a" hint-placeholder-count="4">
+<circle cx="228" cy="228" r="212" fill="none" stroke-width="20" stroke-linecap="round" stroke-dasharray="{{a.dash}}" transform="{{a.rot}}" class="s" style="{{a.anim}}"></circle>
+</sc-for>
+</svg>
+<div class="t-title-s" style="position:absolute;top:40px;left:0;right:0;text-align:center;color:var(--on-surface)">RMNG</div>
+<div data-g="main" style="position:absolute;top:65px;left:0;right:0;display:flex;flex-direction:column;align-items:center">
+<div class="t-num-display" style="color:var(--attn-hi)">2</div>
+<!-- The numeral's ink ends 27 px above its 168 px line box: the label starts 8 px under the ink. -->
+<div class="t-title-m" style="margin-top:-19px;color:var(--attn-tx)">need you</div>
+<div class="t-body-m" style="margin-top:8px;color:var(--on-surface-var);white-space:nowrap"><span style="color:var(--work-tx)"><span class="n">4</span> working</span> · <span class="n">2</span> idle · <span style="color:var(--off-tx)"><span class="n">1</span> offline</span></div>
+<div style="margin-top:16px;display:flex;flex-direction:column;align-items:flex-start;gap:16px">
+<div class="who"><span style="width:16px;height:16px;border-radius:50%;background:var(--attn);flex:none"></span><span class="t-label-m" style="color:var(--on-surface)">Fix login redirect</span></div>
+<!-- The second attention title does not fit above Open at this size. Open shows it on Main. Kept, not drawn. -->
+<div class="who" data-fold="below" style="visibility:hidden;position:absolute"><span style="width:16px;height:16px;border-radius:50%;background:var(--attn);flex:none"></span><span class="t-label-m" style="color:var(--on-surface)">Usage reset banner</span></div>
+</div>
+</div>
+<!-- Tile EdgeButton: 46 dp tall, 3 dp off the bottom, 26% side margins, 17 dp top corners, label 12 dp from its top.
+     Its bottom corners are elliptical: half the width across (54.75 dp) by the height minus the top corner (29 dp),
+     as protolayout-material3 EdgeButton.kt clips them (clipBottomLeft, clipBottomRight). -->
+<button type="button" class="t-label-m" style="position:absolute;left:118.5px;top:358px;width:219px;height:92px;box-sizing:border-box;padding:24px 0 0;border:none;border-radius:34px 34px 109.5px 109.5px / 34px 34px 58px 58px;background:var(--surface);color:var(--on-surface);display:flex;justify-content:center;align-items:flex-start">Open</button>
+</div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":560,"height":560}}'>
+class Component extends DCLogic {
+  renderVals() {
+    const r = 212, C = 2 * Math.PI * r;
+    const groups = [['var(--attn)', 2], ['var(--work)', 4], ['var(--idle)', 2], ['var(--off)', 1]];
+    const total = groups.reduce((s, g) => s + g[1], 0);
+    const sweep = 280; let start = 130; const gapDeg = 4;
+    const arcs = groups.map(([color, n], i) => {
+      const deg = sweep * n / total - gapDeg;
+      const len = C * deg / 360;
+      const a = { dash: len.toFixed(1) + ' ' + C.toFixed(1), rot: 'rotate(' + (start + gapDeg / 2).toFixed(1) + ' 228 228)',
+        anim: 'stroke:' + color + ';--from:' + len.toFixed(1) + 'px;animation-delay:' + (i * 140) + 'ms' };
+      start += sweep * n / total;
+      return a;
+    });
+    return { arcs };
+  }
+}
+</script>
+</body>
+</html>

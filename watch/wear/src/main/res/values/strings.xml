@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">RMNG</string>
+    <string name="tile_label">RMNG fleet</string>
+    <string name="tile_description">Clones that need you, and how many are working</string>
+    <string name="complication_label">RMNG attention</string>
+</resources>

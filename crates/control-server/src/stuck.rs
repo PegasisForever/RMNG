@@ -108,6 +108,7 @@ use anyhow::{Result, bail};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
+use crate::ledger::lenient;
 use crate::transcript::{self, ClaudeRecord, CodexRecord, Walk};
 
 /// Re-exported because [`crate::ledger`] reads a rollout's name the same way this module does,
@@ -344,10 +345,45 @@ pub struct Session {
     /// that reused its pid.
     #[serde(default)]
     pub proc_start: String,
+    /// The rest of the registry record, read only for the session list
+    /// (`crate::sessions`). Nothing in this module decides on them, so each is read leniently:
+    /// one of them holding a type it did not hold before reads as absent, and cannot turn the
+    /// whole record unreadable (see [`read_sessions`]).
+    #[serde(default, deserialize_with = "lenient")]
+    pub cwd: Option<String>,
+    /// The session's registry name, e.g. `rmng-d5`.
+    #[serde(default, deserialize_with = "lenient")]
+    pub name: Option<String>,
+    /// Epoch ms.
+    #[serde(default, deserialize_with = "lenient")]
+    pub started_at: Option<i64>,
+    /// Epoch ms.
+    #[serde(default, deserialize_with = "lenient")]
+    pub updated_at: Option<i64>,
+    /// Epoch ms of the last `status` change.
+    #[serde(default, deserialize_with = "lenient")]
+    pub status_updated_at: Option<i64>,
+    /// `cli`, `claude-vscode` or `sdk-ts`.
+    #[serde(default, deserialize_with = "lenient")]
+    pub entrypoint: Option<String>,
+    /// `interactive`, `bg`, `daemon` or `daemon-worker`. Parsed with the rest of the record and
+    /// read by nothing yet.
+    #[serde(default, deserialize_with = "lenient")]
+    #[allow(dead_code)]
+    pub kind: Option<String>,
+    /// `<session>:@<window>.%<pane>`, written when the session runs inside tmux.
+    #[serde(default, deserialize_with = "lenient")]
+    pub tmux: Option<String>,
+    /// The session's inbox, a unix socket inside the clone.
+    #[serde(default, deserialize_with = "lenient")]
+    pub messaging_socket_path: Option<String>,
+    #[serde(default, deserialize_with = "lenient")]
+    pub peer_protocol: Option<i64>,
     /// Filled in by [`read_sessions`], never by serde.
     #[serde(skip)]
     pub alive: bool,
 }
+
 
 /// The clone's filesystem root as this process sees it, e.g. `/proc/1234/root`.
 ///
@@ -807,7 +843,12 @@ pub struct BackgroundTask {
 
 /// Each clone's hook log as far as it has been read, keyed by the log's path, with when it
 /// was last asked for. See [`read_hook_events`].
-static HOOK_LOGS: LazyLock<Mutex<HashMap<PathBuf, (Instant, HookLog)>>> =
+///
+/// Each log sits behind its own lock, so two readers of one clone (the monitor tick and a
+/// session list) take turns on the same cursor. Taking a log out of the map for the read would
+/// leave a second reader an empty one, which reads the whole file again from byte 0.
+type SharedHookLog = std::sync::Arc<Mutex<HookLog>>;
+static HOOK_LOGS: LazyLock<Mutex<HashMap<PathBuf, (Instant, SharedHookLog)>>> =
     LazyLock::new(Default::default);
 
 /// A log nobody asked for in this long belongs to a container that is gone. Its path runs
@@ -840,19 +881,19 @@ const SEAM_LEN: u64 = 64;
 /// event are dropped, so that every fold downstream sees one vocabulary and one copy.
 pub fn read_hook_events(root: &Path) -> Vec<HookEvent> {
     let path = root.join("home/rmng/.rmng/agent-events.jsonl");
-    // Taken out for the read and put back after, so clones read in parallel.
-    let mut log = {
+    // Only the clone's own log is locked for the read, so clones read in parallel.
+    let log = {
         let mut logs = HOOK_LOGS.lock().unwrap_or_else(|e| e.into_inner());
         logs.retain(|_, (used, _)| used.elapsed() < HOOK_LOG_KEEP);
-        logs.remove(&path).map(|(_, log)| log).unwrap_or_default()
+        let entry = logs
+            .entry(path.clone())
+            .or_insert_with(|| (Instant::now(), SharedHookLog::default()));
+        entry.0 = Instant::now();
+        entry.1.clone()
     };
+    let mut log = log.lock().unwrap_or_else(|e| e.into_inner());
     log.advance(&path, true);
-    let events = log.events.clone();
-    HOOK_LOGS
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .insert(path, (Instant::now(), log));
-    events
+    log.events.clone()
 }
 
 /// One clone's hook log, read up to `offset`.
@@ -1873,6 +1914,90 @@ impl<'a> CloneFacts<'a> {
             errors: current_api_errors(events),
         }
     }
+}
+
+impl<'a> CloneFacts<'a> {
+    /// [`CloneFacts::read`] for a clone whose transcripts are already known, read without the
+    /// walk of every transcript tree: `transcripts` (session id and path) stand in for it, and
+    /// the background task outputs, which only a running turn is judged by, are left out.
+    ///
+    /// For a clone whose every session is idle, which the judge also settles without either
+    /// read (see [`read_clone_at`]).
+    pub(crate) fn of_transcripts(
+        events: &'a [HookEvent],
+        now: f64,
+        transcripts: Vec<(String, PathBuf)>,
+    ) -> Self {
+        let silence: HashMap<String, Transcript> = transcripts
+            .into_iter()
+            .filter_map(|(id, path)| {
+                let mtime = std::fs::metadata(&path).ok()?.modified().ok()?;
+                let age = now
+                    - mtime
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .map_or(now, |d| d.as_secs_f64());
+                Some((
+                    id,
+                    Transcript {
+                        quiet: age,
+                        path: Some(path),
+                    },
+                ))
+            })
+            .collect();
+        let tools = drop_interrupted(in_flight_tools(events), &silence);
+        Self {
+            silence,
+            outputs: HashMap::new(),
+            tools,
+            stops: latest_live_stop(events),
+            errors: current_api_errors(events),
+        }
+    }
+}
+
+impl CloneFacts<'_> {
+    /// The transcript filed under this session or conversation id, the newest one when two
+    /// projects hold the id.
+    pub(crate) fn transcript_path(&self, id: &str) -> Option<&Path> {
+        self.silence.get(id).and_then(|t| t.path.as_deref())
+    }
+}
+
+/// Every live session in one clone, each with the agent it belongs to, plus the hook log and
+/// the clone clock folded from it. The session list's read (`crate::sessions`), on the same
+/// flavours and gates as [`read_clone_at`], with the hook log always read.
+pub(crate) fn read_live(root: &Path) -> (Vec<(wire::session::AgentKind, Session)>, Vec<HookEvent>, f64) {
+    use wire::session::AgentKind;
+    let mut sessions: Vec<(AgentKind, Session)> = Vec::new();
+    let mut events: Vec<HookEvent> = Vec::new();
+    let mut hooks_read = false;
+    let readers: [(AgentKind, Flavor); 3] = [
+        (AgentKind::Claude, Flavor::of::<ClaudeCodeFlavor>()),
+        (AgentKind::Cursor, Flavor::of::<CursorFlavor>()),
+        (AgentKind::Codex, Flavor::of::<CodexFlavor>()),
+    ];
+    for (agent, f) in readers {
+        if !(f.present)(root) {
+            continue;
+        }
+        let got = (f.read)(root);
+        hooks_read |= got.hook_log_read;
+        // A registry record that does not parse reads as the judge's "may still be running"
+        // sentinel, which has no id. The list could neither name nor address it.
+        sessions.extend(
+            got.sessions
+                .into_iter()
+                .filter(|s| s.alive && !s.session_id.is_empty())
+                .map(|s| (agent, s)),
+        );
+        events.extend(got.events);
+    }
+    if !hooks_read {
+        events.extend(read_hook_events(root));
+    }
+    let now = clone_now(&events);
+    (sessions, events, now)
 }
 
 /// Everything the model is told about ONE session.

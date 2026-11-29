@@ -62,9 +62,19 @@ disk; `/` is its shell, `/app` the app), the JSON control API, two SSE streams, 
 | POST | `/api/{claude,codex}/swap` | Change a clone's account selection, hot | 200 `{ok,account,group,selection}` |
 | POST | `/api/{claude,codex}/delete` | Remove an imported account by email | 200 `{ok,moved}` |
 | POST | `/api/{claude,codex}/rotate` | Run one pool-rotation pass immediately | 200 `{ok}` |
-| GET/POST | `/api/chat/:id` | Fetch chat snapshot or send a message to the clone's agent | 200 / 202 |
-| GET | `/api/chat/:id/events` | Per-clone chat SSE | 200 SSE `ChatSnapshot` |
+| GET/POST | `/api/chat/:id` | Fetch chat snapshot (`?tail=N` keeps the last N messages) or send a message to the clone's agent | 200 / 202 |
+| GET | `/api/chat/:id/events` | Per-clone chat SSE (`?tail=N` as above) | 200 SSE `ChatSnapshot` |
 | POST | `/api/chat/:id/abort` | Abort the in-flight agent turn | 204 |
+| GET | `/api/hosts/:id/sessions` | A clone's live agent sessions (Claude Code, Codex, Cursor) | 200 `{sessions}` |
+| GET | `/api/hosts/:id/sessions/:sid` | One session and its newest transcript records | 200 `{session,records}` |
+| GET | `/api/hosts/:id/sessions/:sid/events` | One session's live transcript | 200 SSE |
+| POST | `/api/hosts/:id/sessions/:sid/message` | Send text straight into one session | 200 `{ok,via}` |
+| POST | `/api/hosts/:id/sessions/:sid/keys` | Press keys in a session's tmux pane | 204 |
+| GET | `/api/watch` | The fleet summary for a watch | 200 `WatchSummary` |
+| GET | `/api/watch/events` | The summary on change, plus named `attention` events | 200 SSE |
+| POST | `/api/hosts/:id/seen` | Clear a clone's unread flag without selecting it | 204 |
+| POST | `/api/clones/:id/mute` | Mute or unmute one clone | 204 |
+| GET | `/api/hosts/:id/screenshot.jpg` | One monitor as a JPEG fitted to a box | 200 `image/jpeg` |
 | GET | `/api/server/version` | Check the running image and remote update status | 200 `UpdateStatus` |
 | POST | `/api/server/update` | Update the control-server image | 200 `Operation` |
 | POST | `/api/server/restart` | Restart the control server | 200 `{ok}` |
@@ -559,14 +569,18 @@ board. Ids of deleted clones are ignored on render and dropped by the next write
 Replace the muted-clone set wholesale, the same bargain as the two above. Answers the new
 `ControlState`, whose `mutedClones` is the set sorted and deduplicated.
 
-Muting is a browser-notification filter and nothing else. A muted clone runs, reports, and flags
-itself `unread` exactly as before; the only thing suppressed is the desktop notification the
-frontend raises when it stops working. This server raises no notifications, so it holds the set
-and broadcasts it, which is what lets one mute cover every open tab and the phone.
+Muting is a notification filter and nothing else. A muted clone runs, reports, and flags itself
+`unread` exactly as before. Two things skip it: the desktop notification the frontend raises when
+the clone stops working, and the clone's place in the watch summary's `attention` list and its
+`attention` events (see [Watch](#watch)), which the phone turns into notifications. The server
+holds the set and broadcasts it, so one mute covers every open tab, the phone and the watch.
+`POST /api/clones/:id/mute` changes one clone's entry without replacing the set.
 
-A muted clone's sub clones are silent too. That rule is applied where the notification is raised
-(`frontend/app/lib/mute.ts`), not written into the stored set, so unmuting a parent restores its
-children with no second write. Ids for clones that no longer exist are kept, not pruned.
+A muted clone's sub clones are silent too. Two places apply that rule rather than the stored set:
+`frontend/app/lib/mute.ts` for the web app, and `is_muted` in
+[watch.rs](../crates/control-server/src/watch.rs) for the watch summary. A change to the rule has
+to go in both. Unmuting a parent restores its children with no second write. Ids for clones that
+no longer exist are kept, not pruned.
 
 ### `PUT /api/tickets/order` (body `{ "ticketIds": string[] }`)
 
@@ -875,15 +889,17 @@ One more pass runs at the start of a delete and an archive. The `hosts/<id>` sym
 the moment the container stops, so anything not captured while the clone runs is unrecoverable.
 
 **Subagents are tailed too**, from `<session>/subagents/agent-<id>.jsonl` beside the transcript
-that spawned them (and `agent-transcripts/<conversation>/subagents/` for Cursor). On four measured
+that spawned them, from `<session>/subagents/workflows/<run>/agent-<id>.jsonl` for a workflow's
+agents, and from `agent-transcripts/<conversation>/subagents/` for Cursor. On four measured
 clones those files held between 16.6 and 96.7 percent of all transcript bytes, because a session
 running a review loop or a judge panel puts almost everything there. Their records land in the
 spawning session's ledger file, carry `sidechain: true` and name their `agentId`, so a session
 reads as one story and either half can be asked for on its own.
 
 A first pass over a clone with a large backlog drains 64 MB per tick, which is about eleven ticks
-for the 645 MB clone measured. Main transcripts are walked before subagent ones, so the
-conversation an operator had is never the part left waiting.
+for the 645 MB clone measured. A pass reads every agent's main transcripts (Claude Code, Cursor
+and Codex) before any subagent one, so the conversation an operator had is never the part left
+waiting.
 
 Both endpoints have a CLI front end: `rmng ledger search` and `rmng ledger read`
 (see [CLI.md](CLI.md)). The record shapes are `wire::ledger`, so the on-disk NDJSON line and
@@ -1103,9 +1119,9 @@ elsewhere, such as the assistant's own web page, show up too. Busy follows the a
 
 | Endpoint | Body | Returns | Does |
 | --- | --- | --- | --- |
-| `GET /api/chat/:id` | — | `ChatSnapshot` | `{busy, activity, messages[], scheduled[]}` snapshot |
+| `GET /api/chat/:id?tail=N` | — | `ChatSnapshot` | `{busy, activity, messages[], scheduled[]}` snapshot. `tail` keeps only the last N messages |
 | `POST /api/chat/:id` | `{text}` | `202` / `409` | Send to the clone's chat (creating it on the first message). While the assistant works, the message steers it: pi-web queues it into the run, and the agent reads it at its next step. `409` when archived, when no assistant / server address is set, or for a second message while the chat's first one is still being created. A send that fails to reach the assistant leaves a `⚠` notice with the text |
-| `GET /api/chat/:id/events` | — | SSE `ChatSnapshot` | Snapshot + a fresh one on each change; a named `ping` event every 5 s (the page's reconnect watchdog), plus a 20 s keep-alive comment |
+| `GET /api/chat/:id/events?tail=N` | — | SSE `ChatSnapshot` | Snapshot + a fresh one on each change. A named `ping` event every 5 s (the page's reconnect watchdog), plus a 20 s keep-alive comment. `tail` cuts every snapshot the same way |
 | `POST /api/chat/:id/abort` | — | `204` | Best-effort abort of the assistant's current run |
 
 `ChatMessage` = `{ id, role (user|assistant), text, ts }`. `messages` holds the user messages and
@@ -1114,6 +1130,246 @@ each run's final answer, merged by time with RMNG's notices; tool steps show onl
 shows it: its id is `queued-<n>` when it was sent while the assistant worked (it waits in pi's
 queue for the agent's next step), else `pending-<n>`. Scheduled messages do not steer: each waits
 for an idle assistant and starts a turn of its own.
+
+---
+
+## Agent sessions
+
+A clone's live agent sessions, read straight off the clone's own files through its container
+root: Claude Code's session registry (`~/.claude/sessions/<pid>.json`), each Codex rollout a live
+`codex` process holds open, and Cursor's conversations rebuilt from the hook log. These are the
+readers behind `monitorState` (see [above](#clonemonitorstate--where-working-vs-idle-comes-from)).
+A clone is read at most once a second, whoever asks. The monitor also refreshes every live
+clone's read every 10 s in the background, which is where the watch summary's session counts come
+from. A clone whose every session is an idle Claude Code, with its transcript in the project
+directory Claude Code names after its cwd, is read without walking its transcript trees. Handlers are in [sessions.rs](../crates/control-server/src/sessions.rs) and the shapes in
+[crates/wire/src/session.rs](../crates/wire/src/session.rs).
+
+Every route answers 404 for an unknown clone or session and 409 for an archived clone. `:sid` is a
+session id or a unique prefix of at least 4 characters of one. A clone whose container is not
+running lists no sessions. Every route answers 503 when the read could not see the clone: Docker
+did not answer, the clone's home is not visible yet, or the read failed or took over 10 s. A read
+that ran past 10 s keeps its thread, and no other read of that clone starts until it returns, so
+the clone answers 503 until then.
+
+### `GET /api/hosts/:id/sessions` → `{ sessions: AgentSession[] }`
+
+Busy, shell and waiting sessions come first, then the newest status change. Each session id is
+listed once. When two processes share one, such as a resumed session still open in another pane,
+the list keeps the one that sorts first, and every `:sid` route addresses that one.
+
+| Field | Type | Notes |
+| --- | --- | --- |
+| `id` | string | Claude Code `sessionId`, Codex rollout uuid, or Cursor conversation id |
+| `agent` | `claude` \| `codex` \| `cursor` | |
+| `name` | string? | Claude Code's registry name, such as `rmng-d5` |
+| `title` | string? | the newest `ai-title` in the transcript |
+| `cwd`, `entrypoint` | string? | from the registry. `entrypoint` is `cli`, `claude-vscode` or `sdk-ts` |
+| `status` | `busy` \| `idle` \| `waiting` \| `shell` \| `unknown` | the registry's status. Codex and Cursor read `busy` or `idle` off their newest turn boundary. A session that publishes no status reads `busy` while its transcript moved in the last minute or a tool call is open, else `unknown` |
+| `waitingFor` | string? | `permission prompt`, `input needed` or `dialog open`, while `waiting` |
+| `since` | epoch ms? | the last status change |
+| `startedAt` | epoch ms? | |
+| `lastSaid` | string? | the last turn's final message (the `Stop` hook), else the newest assistant text in the transcript. At most 700 characters |
+| `tool` | `{name, input?, runningForSeconds}`? | the main agent's open tool call, from the hook log. Not set while `waiting`. `input` is the call's command, path or pattern, read the way a `tool` record is, else the input JSON as the hook kept it (400 characters) |
+| `pending` | `{tool, input?}`? | the open tool call a `waiting` session is asking about, `input` as on `tool` |
+| `permissionMode` | string? | the newest `permissionMode` in the transcript, which prompt lines and `permission-mode` lines carry, else the mode on the process's command line (`--dangerously-skip-permissions`, `--permission-mode`). The server first reads a transcript's last 2 MB, and searches up to 64 MB further back only when those hold no mode |
+| `send` | `socket` \| `tmux` \| null | how `message` delivers. Null means read only. `socket` needs a Claude Code registry record with a `messagingSocketPath` and a `peerProtocol` of 1 or more |
+| `keys` | bool | a tmux pane is known, so `keys` works |
+| `tmux` | string? | the registry's `<session>:@<window>.%<pane>` |
+
+A pane is known for a terminal Claude Code (`entrypoint` `cli`) that runs in tmux, and for a
+Codex with a tmux server among its ancestor processes. The pane id and its tmux server come from
+the process environment (`TMUX_PANE`, `TMUX`). Without them, the registry's `tmux` field names the
+pane on the default server. The editor panel and Cursor's own agent never get a pane, even when
+the editor was started from one.
+
+The environment is inherited, so a pane is taken only from a process that owns it:
+
+1. The process is in the foreground of its terminal. Its `stat` has a terminal (`tty_nr` not 0)
+   and its process group is the terminal's foreground group (`pgrp` = `tpgid`). A Claude Code
+   suspended with Ctrl+Z gets no pane, and neither does anything run in the background of a
+   pane's shell.
+2. A Codex runs the interactive UI. `codex exec` (alias `e`), `codex review` and the Codex servers
+   get no pane.
+3. No other listed session is among its ancestor processes. A `codex exec` or a Claude Code run
+   from an agent's shell tool inherits that agent's `TMUX_PANE`, and the pane is the agent's.
+
+### `GET /api/hosts/:id/sessions/:sid?tail=40&full=0` → `{ session, records: Rec[] }`
+
+The newest `tail` records (at most 400). While a tailer runs (any client streams the session),
+they come from its shared ring: the records it has read since it started, up to 400, subagent
+records included. Otherwise they are read from the last 256 KB of the main transcript, with no
+subagent records. 503 when that read fails or takes over 10 s.
+
+| `Rec` field | Notes |
+| --- | --- |
+| `k` | `user`, `assistant`, `tool`, `result`, `title` or `compact` |
+| `t` | epoch seconds. A Cursor line carries no time and gets the moment it was read |
+| `x` | the text, cut to 280 characters with `…` (4000 with `full=1`). A `tool` record shows the first of the call's `command`, `file_path`, `pattern`, `path`, `url`, `query`, `description` and `prompt` that it has, read from the whole input, else its input JSON as the ledger keeps it (800 characters). A command given as a list of words is the words joined by spaces. A `result` is its first line plus ` (+N bytes)` unless `full=1`. N counts the bytes of the result after its first line, as the tool returned it. A result longer than 2500 characters is kept as the ledger keeps it, also with `full=1`: its first 2000 and last 500 characters, with `[clipped, +N bytes]` between |
+| `tool` | the tool's name, on a `tool` record |
+| `sc` | true on a subagent's record |
+| `a` | the subagent's label: a workflow agent's `description` from its `agent-<id>.meta.json`, else the first 8 characters of its id |
+| `op` | true on a prompt the operator sent: typed into the session (`origin.kind` `human`), or sent through RMNG |
+
+Meta user lines that nobody typed (skill bodies, hook output) are left out. A message that arrived
+on the session's socket is kept, as the sender's own text without the header Claude Code wraps it
+in.
+
+### `GET /api/hosts/:id/sessions/:sid/events?tail=40&full=0` → SSE
+
+1. A default event `{session, records}`, the same as the GET. The route answers 503 when the
+   first subscriber's read of the transcript fails or takes over 10 s.
+2. A named `record` event, one `Rec`, for each new record.
+3. A named `session` event, an `AgentSession`, whenever the session's view changes by value.
+4. A named `ping` event every 5 s, plus a 20 s keep-alive comment.
+5. A named `gone` event when the session ends. The stream ends after it.
+
+One tailer per session serves every subscriber and stops when the last one leaves. It reads the
+main transcript, `<session>/subagents/*.jsonl` and `<session>/subagents/workflows/*/agent-*.jsonl`
+with the ledger's reader. It wakes on inotify and polls once a second. A subagent transcript that
+existed when the tailer started is followed from its end, and one created later is read from its
+start. A subscriber more than 256 records behind loses the oldest ones it had not read. Every
+file read runs on the blocking pool. A read that takes over 10 s keeps its thread, the tailer
+starts no other read until it returns, and the tailer still stops when the last subscriber leaves.
+
+The tailer judges the session itself by the clone's read, taking one up to 3 s old. A `session`
+event can come up to 3 s after the change. `gone` comes after two reads that saw the clone and did
+not list the session, which includes a container that stopped. A read that could not see the
+clone (the 503 case above) neither ends the stream nor counts toward `gone`.
+
+### `POST /api/hosts/:id/sessions/:sid/message` → `{ ok: true, via: "socket" | "tmux" }`
+
+Body `{ "text": string, "priority"?: "next" | "now" }`. 400 for empty text, 409 when `send` is
+null, 409 when the session has a dialog open that only tmux could reach, or is a Codex with a
+tool call open (below), 502 when the delivery itself failed.
+
+Delivery, in this order:
+
+1. **tmux**, when a pane is known. Inside the clone as uid 1000, the server runs
+   `tmux copy-mode -q -t <pane>`, which leaves copy mode or any other mode the pane is in, so the
+   keys reach the agent rather than running as the mode's commands. It then runs
+   `tmux send-keys -t <pane> -l -- <text>` and `tmux send-keys -t <pane> Enter`. Text that ends in
+   `;` goes in ending in `\;`, because tmux reads a closing `;` as the end of its command and drops
+   it. Text with line breaks goes in as one bracketed paste (`load-buffer`, then
+   `paste-buffer -p`), so a line break does not submit early. So does one line over 8 KB, which
+   the tmux client would refuse as a `send-keys` argument ("command too long"). `priority: "now"`
+   presses `Escape` first and waits 300 ms. This is a real user turn, recorded with `origin.kind`
+   `human`.
+
+   A `waiting` session has a dialog open in its pane, and typed text would answer the dialog. On
+   Claude Code 2.1.332 a permission prompt drops the letters and takes the Enter as its focused
+   "Yes", so the tool call runs and the text is lost. With `priority: "next"`, such a session gets
+   the text on its messaging socket when it has one, which queues the message and leaves the
+   dialog open. Without a socket the server answers 409 and types nothing: answer the dialog with
+   `keys`, or send with `priority: "now"`, whose `Escape` dismisses the dialog as a refusal before
+   the text is typed.
+
+   Codex publishes no `waiting`. A Codex sitting on its "Would you like to run the following
+   command?" prompt reads `busy` with `tool` set. At that prompt a plain `y`, `a`, `p`, `d`, `n`
+   or digit in the text picks an option, and the Enter takes the focused one, "Yes, proceed". So
+   with `priority: "next"` a Codex with `tool` set gets 409 and nothing is typed, whether or not
+   the call is at its prompt, because Codex has no socket. `priority: "now"` works as above: its
+   `Escape` declines the prompt or interrupts the running call.
+2. **The messaging socket**, for a Claude Code session whose registry record has a
+   `messagingSocketPath` and a `peerProtocol` of 1 or more. The server writes one NDJSON line:
+
+   ```json
+   {"type":"user","msg_id":"<uuid>","priority":"next","message":{"role":"user","content":"<cross-session-message from=\"rmng\" from-mode=\"bypass\">\n[From the operator, via RMNG] <text>\n</cross-session-message>"}}
+   ```
+
+   `from-mode` is `bypass` when the session's `permissionMode` is `bypassPermissions`, and
+   `prompting` otherwise. Claude Code delivers a message whose `from-mode` matches its own mode
+   class, and holds any other behind a Deny/Deliver dialog. The server connects through the
+   container root (`/proc/<pid>/root<socketPath>`) first. If that fails, it pipes the line in from
+   inside the clone with `python3`, else with `socat`. `priority: "now"` interrupts a running turn.
+   The session records the message as a meta user line with `origin.kind` `peer`.
+
+Probed on Claude Code 2.1.332 with Haiku in bypass, default and auto mode: the socket message was
+delivered rather than held, the model acted on it as a request, and its reply landed in the
+transcript. A `from-mode` that did not match was held. `priority: "now"` cut a running generation
+short. The wrapper carries no `from-name`, so the model has no session name to answer with
+SendMessage.
+
+### `POST /api/hosts/:id/sessions/:sid/keys` → 204
+
+Body `{ "keys": string[] }`: tmux key names such as `1`, `2`, `Escape`, `Enter`, `Up` and `Down`,
+pressed in the session's pane by one `send-keys`, after `tmux copy-mode -q` as for a message. This answers permission prompts and
+`AskUserQuestion` menus, which a socket message cannot. 400 for an empty list, 409 when no pane is
+known.
+
+---
+
+## Watch
+
+A small projection of the fleet for a watch or a phone notification service, plus the per-clone
+actions it takes without changing what the desk shows. Handlers are in
+[watch.rs](../crates/control-server/src/watch.rs) and the shapes in
+[crates/wire/src/watch.rs](../crates/wire/src/watch.rs).
+
+### `GET /api/watch` → `WatchSummary`
+
+```jsonc
+{
+  "v": 1,
+  "selected": "pega-we-142",          // or null
+  "attention": ["pega-we-150"],
+  "clones": [{
+    "id": "pega-we-150", "title": "Fix login redirect",
+    "state": "idle",                  // working | idle | offline | unknown
+    "unread": true, "muted": false, "parent": null, "headless": false, "ticket": "WE-150",
+    "host": { "busy": false, "activity": null },
+    "sessions": { "busy": 0, "waiting": 1, "idle": 2 }
+  }],
+  "accounts": [{ "id": "...", "provider": "claude", "label": "alice", "assignable": true,
+                 "d7": 38, "d7ResetsAt": "2026-12-05T15:00:00Z", "h5": null, "fable": 13, "resets": 2 }],
+  "ops": [{ "id": "...", "kind": "clone", "target": "pega-we-151", "pct": 40, "status": "running" }]
+}
+```
+
+- `attention` is every clone that is unread, top level, and not muted, a parent's mute covering
+  its sub clones. That is the web app's notification filter.
+- `clones` leaves archived clones out. Attention clones come first, then working ones, then the
+  rest, each group in fleet order.
+- `title` is the display name, else the id, cut to 48 characters.
+- `state` is `unknown` when the clone has no reading (`activityUnknown`, or no `monitorState`).
+- `muted` covers a parent's mute too. `ticket` is the Linear ticket in upper case.
+- `host` is the host agent's chat: `busy` and, while busy, its one-line `activity`.
+- `sessions` counts the clone's agent sessions by status (`shell` counts as busy). It is left out
+  until the server has read the clone's sessions in the last 60 s.
+- `accounts` holds both providers. `label` is the email's local part, `d7`, `h5` and `fable` are
+  percent used, and `resets` is the usage resets left.
+- `ops` holds running operations only.
+
+### `GET /api/watch/events` → SSE
+
+1. A default event with the summary on connect.
+2. The summary again as a default event, only when it changed by value. The server rebuilds it on
+   every state change and once a second.
+3. A named `attention` event `{ id, title, offline, at, lastSaid? }` when a clone's `unread` goes
+   from false to true and it passes the `attention` filter. `at` is epoch ms. `lastSaid` is the
+   newest `lastSaid` among the clone's sessions. A clone's first sighting, and the first summary
+   after a server start, raise nothing.
+4. A named `ping` event every 25 s, plus a 20 s keep-alive comment.
+
+### `POST /api/hosts/:id/seen` → 204
+
+Clears `unread` and marks the clone viewed, which hides a later idle notification for output
+already seen. Unlike `POST /api/activate`, it leaves `selected` alone. 404 for an unknown clone.
+
+### `POST /api/clones/:id/mute` → 204
+
+Body `{ "muted": bool }`. Puts one clone in or out of `mutedClones`. Two clients muting different
+clones cannot overwrite each other, which two `PUT /api/clones/muted` writes can. 404 for an
+unknown clone. 409 for `muted: false` on a sub clone that only its parent's mute silences, which
+this write cannot lift: the message names the parent to unmute.
+
+### `GET /api/hosts/:id/screenshot.jpg?monitor=0&w=456&h=456` → `image/jpeg`
+
+One monitor as raw JPEG bytes, through the daemon MCP's `list_monitors` and `screenshot` tools.
+`w` and `h` are a bounding box: the image is the largest even size inside it with the monitor's
+aspect ratio, never above the native size. Each defaults to the native size. 404 for an unknown
+clone or monitor, 409 for a headless or archived clone, 502 when the daemon does not answer. It
+does not change `selected`.
 
 ---
 

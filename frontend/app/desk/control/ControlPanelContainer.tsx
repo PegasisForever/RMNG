@@ -63,7 +63,7 @@ import type { SoundReport } from "~/viewer/protocol";
 import { CloneAlerts } from "../CloneAlerts";
 import { type PanelTab, ROW_STATS_MIN, type ServerUsage, TABS as TAB_INFO } from "../ToolRow";
 import { ClonesView } from "./ClonesView";
-import { NotesView, type NotesPane } from "./NotesView";
+import { type AssistantMode, NotesView, type NotesPane } from "./NotesView";
 import { moved } from "./order";
 import { SettingsView } from "./SettingsView";
 import { TicketsView } from "./TicketsView";
@@ -77,6 +77,7 @@ import { DockLayout, RailColumn, WIDE_MIN, WideLayout } from "./WideLayout";
 // Browser-only and heavy (BlockNote, the chat stream): loaded when first shown
 const NotesEditorContainer = lazy(() => import("~/components/NotesEditorContainer"));
 const ChatContainer = lazy(() => import("~/components/ChatContainer"));
+const SessionsContainer = lazy(() => import("~/components/SessionsContainer"));
 const TicketDescription = lazy(() => import("~/components/TicketDescription"));
 
 const TABS: PanelTab[] = ["usage", "tickets", "clones", "notes", "assistant", "settings"];
@@ -249,6 +250,12 @@ export function ControlPanelContainer({
   const notesId = addressed?.archived ? addressed.id : null;
   const notesClone = (notesId ? clonesById.get(notesId) : null) ?? (state.selected ? clonesById.get(state.selected) : null) ?? null;
   const notesTicket = notesClone?.linearTicket ? tickets.find(notesClone.linearTicket) : null;
+  // The assistant's switch (`./NotesView.tsx`). The sessions are mounted with the chat, so
+  // the switch can count the sessions that wait on the operator while it is on the assistant
+  const [assistantMode, setAssistantMode] = useState<AssistantMode>("assistant");
+  const [sessionsWaiting, setSessionsWaiting] = useState<{ clone: string; count: number } | null>(null);
+  const waitingFor = (clone: string) => (count: number) =>
+    setSessionsWaiting((w) => (w?.clone === clone && w.count === count ? w : { clone, count }));
 
   /** Put a clone on the screen; the control panel stays open (the operator closes it). An archived one
    *  has no screen, so its notes open instead. Wide, an open ticket closes:
@@ -514,6 +521,22 @@ export function ControlPanelContainer({
           </Suspense>
         ) : null
       }
+      sessions={
+        notesClone ? (
+          <Suspense fallback={<Loading label="Loading sessions…" />}>
+            <SessionsContainer
+              key={notesClone.id}
+              cloneId={notesClone.id}
+              archived={notesClone.archived === true}
+              active={assistantMode === "sessions"}
+              onWaiting={waitingFor(notesClone.id)}
+            />
+          </Suspense>
+        ) : null
+      }
+      assistantMode={assistantMode}
+      onAssistantMode={setAssistantMode}
+      sessionsWaiting={sessionsWaiting && sessionsWaiting.clone === notesClone?.id ? sessionsWaiting.count : 0}
       onBackToScreen={notesId && notesId !== state.selected ? () => select({ ...selection, clone: state.selected }) : undefined}
     />
   );

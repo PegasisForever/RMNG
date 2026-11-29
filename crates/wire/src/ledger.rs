@@ -41,6 +41,11 @@ pub struct LedgerRecord {
     pub sidechain: bool,
     /// The distilled text: a message, a clipped tool input, a clipped tool result.
     pub text: String,
+    /// What a person reads a `toolUse` record by: the call's command, file path or pattern,
+    /// taken from the input before it was clipped. Empty when the input names none. Only the
+    /// control-server's live session tail reads it, and it is never written to disk.
+    #[serde(skip)]
+    pub summary: String,
 }
 
 /// One matching ledger line, with what a caller needs to read around it.

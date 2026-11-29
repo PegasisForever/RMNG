@@ -1,0 +1,15 @@
+data: {"v":1,"selected":"pega-we-142","attention":["pega-we-150","pega-we-131"],"clones":[{"id":"pega-we-150","title":"Add retry to the invoice webhook","state":"idle","unread":true,"muted":false,"parent":null,"headless":false,"ticket":"WE-150","host":{"busy":false,"activity":null},"sessions":{"busy":0,"waiting":1,"idle":1}},{"id":"pega-we-131","title":"pega-we-131","state":"offline","unread":true,"muted":false,"parent":null,"headless":true,"ticket":null,"host":{"busy":false,"activity":null}},{"id":"pega-we-142","title":"Fix login redirect","state":"working","unread":false,"muted":false,"parent":null,"headless":false,"ticket":"WE-142","host":{"busy":true,"activity":"⚙ bash: rmng desktop c1 screenshot"},"sessions":{"busy":2,"waiting":0,"idle":0}},{"id":"pega-we-142b","title":"Fix login redirect (fork)","state":"working","unread":false,"muted":true,"parent":"pega-we-142","headless":false,"ticket":"WE-142","host":{"busy":false,"activity":null},"sessions":{"busy":1,"waiting":0,"idle":0}},{"id":"haoran-dev-1642","title":"haoran-dev-1642","state":"unknown","unread":false,"muted":false,"parent":null,"headless":false,"ticket":null,"host":{"busy":false,"activity":null}},{"id":"pega-we-120","title":"Board column drag and drop","state":"idle","unread":false,"muted":false,"parent":null,"headless":false,"ticket":"WE-120","host":{"busy":false,"activity":null},"sessions":{"busy":0,"waiting":0,"idle":1},"futureField":{"ignored":true}},{"id":"pega-we-121","title":"State from a newer server","state":"hibernating","unread":false,"muted":false,"parent":null,"headless":false,"ticket":null,"host":{"busy":false}}],"accounts":[{"id":"alice@example.com|00000000-0000-0000-0000-000000000001","provider":"claude","label":"alice","assignable":true,"d7":38.0,"d7ResetsAt":"2026-12-05T15:00:00.057869+00:00","h5":null,"fable":13.0,"resets":2},{"id":"judy@example.com|00000000-0000-0000-0000-00000000000a","provider":"claude","label":"judy","assignable":false,"d7":null,"d7ResetsAt":null,"h5":null,"fable":null,"resets":0},{"id":"codex:00000000-0000-0000-0000-00000000000b","provider":"codex","label":"mallory","assignable":true,"d7":89.0,"d7ResetsAt":"2026-12-02T12:21:59Z","h5":null,"fable":null,"resets":2}],"ops":[{"id":"op-7f3a","kind":"clone","target":"pega-we-151","pct":40,"status":"running"}]}
+
+:
+
+event: ping
+data: {}
+
+event: attention
+data: {"id":"pega-we-150","title":"Add retry to the invoice webhook","offline":false,"at":1795931901541,"lastSaid":"Done. Tests pass.\nShall I open the PR?"}
+
+:
+
+event: ping
+data: {}
+

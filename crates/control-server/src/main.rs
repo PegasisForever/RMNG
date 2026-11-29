@@ -37,6 +37,7 @@ mod operation;
 mod outbox;
 mod pool;
 mod provision;
+mod sessions;
 mod shared;
 mod smb;
 mod ssh;
@@ -46,6 +47,7 @@ mod stucklog;
 mod termplane;
 mod transcript;
 mod update;
+mod watch;
 mod web;
 mod webviewer;
 mod zfs;
@@ -271,6 +273,7 @@ async fn main() -> Result<()> {
     // same directory as the `clones` SMB share (port 445), so the homes are browsable over
     // `smb://<host>/clones` too.
     tokio::spawn(monitor::run(app.clone()));
+    tokio::spawn(watch::run(app.clone()));
     tokio::spawn(clone_reconcile::run(app.clone()));
     tokio::spawn(homes::sync_all(app.clone()));
     // Reads each clone's agent session logs through the symlinks `homes` maintains —
