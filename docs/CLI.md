@@ -1,7 +1,7 @@
 # `rmng` — managing the clone fleet from the command line
 
 `rmng` manages clones, imported accounts and their pools, operations, the board, the
-transcript ledger, and any clone's desktop. Everything goes over the control-server's web
+transcript ledger, the live agent sessions inside a clone, and any clone's desktop. Everything goes over the control-server's web
 API, so it needs neither Docker nor root.
 
 **Inside a clone it is already there**, at `/usr/local/bin/rmng` and on PATH in every shell,
@@ -57,6 +57,9 @@ $RMNG_CONTROL_URL` hint.
 | `op wait` | the terminal `Operation` |
 | `op ls` | `Operation[]` |
 | `account ls` | `ClaudeUsage[]` |
+| `session ls` | `{ sessions: AgentSession[] }` |
+| `session tail` | `{ session, records }`. With `--follow`: one `{event, data}` object per line (see `session tail` below) |
+| `session send`, `session keys` | `{ ok, via }` / `{ ok: true }` |
 | `desktop` (screenshot/action) | `{ screenshot: <path>, text? }`; query verbs → the tool's JSON |
 
 ## Exit codes
@@ -69,9 +72,14 @@ $RMNG_CONTROL_URL` hint.
 | `3` | the waited-on operation ended in **Error** |
 | `4` | `--wait` / `op wait` timed out |
 
+A reader that closes the pipe early, as `head` does, ends rmng quietly with exit `141`, the code
+a shell reports for a tool that SIGPIPE ended. rmng itself ignores SIGPIPE, so a server that
+closes the connection mid-request is an API / transport error (exit `1`) with its message on
+stderr.
+
 ## Commands
 
-The surface is **noun → verb**. Nouns: `clone`, `account`, `op`, `ledger`, `board`,
+The surface is **noun → verb**. Nouns: `clone`, `account`, `op`, `ledger`, `session`, `board`,
 `desktop`, plus `guide`, which prints this document.
 The target is always a positional **clone id** (the first column of `rmng clone ls`).
 
@@ -348,6 +356,115 @@ Default `--offset 0`, `--len 65536`, server maximum 1 MiB. Stdout is the NDJSON 
 
 ```
 rmng ledger read pega-we-142 793f5eac-bbe3-4d3c-b923-29980dcf570d --offset 4096 | jq -r '.kind + ": " + .text'
+```
+
+### `rmng session ls <CLONE>`
+
+The live agent sessions inside one clone: each Claude Code, Codex and Cursor session running
+there, whoever started it. The server reads them off the clone's own files, at most once a
+second (see [API.md](API.md#agent-sessions)). Busy, shell and
+waiting sessions come first, then the newest status change.
+
+Columns are `ID AGENT STATUS SINCE SEND NAME TITLE ACTIVITY`.
+
+- `ID` is the shortest prefix of the session id, at least 8 characters, that no other session
+  in the clone shares. The other `session` verbs take it as it is. `--json` has the full ids.
+- `STATUS` is `busy`, `idle`, `waiting`, `shell` or `unknown`. A waiting session adds what it
+  waits on: `waiting (permission prompt)`, `(input needed)` or `(dialog open)`.
+- `SINCE` is how long ago the status last changed.
+- `SEND` is how `session send` reaches the session: `tmux` (typed into its tmux pane) or
+  `socket` (Claude Code's messaging socket, for a registry record with a `messagingSocketPath`
+  and a `peerProtocol` of 1 or more). `-` means the session is read only.
+- `NAME` is Claude Code's own session name, and `TITLE` the newest title in the transcript.
+- `ACTIVITY` is the tool call in flight with its run time, else the call a waiting session
+  asks about (`asks Bash rm -rf target`), else the last thing the agent said.
+
+`--json` emits the server's `{ sessions: AgentSession[] }` as it is, with `keys` (a tmux pane
+is known, so `session keys` works), `cwd`, `permissionMode` and the other fields.
+
+**Naming a session.** `tail`, `send` and `keys` take the clone id and then the session: its
+full id, or a prefix of at least 4 characters that starts no other session id in that clone.
+The CLI lists the clone's sessions first and settles the prefix to one id. A prefix that
+matches two sessions fails with both ids, and nothing is sent.
+
+Against a control-server older than these routes, every `session` verb exits 1 with `the server
+at <URL> has no GET /api/hosts/:id/sessions route`. When the server could not read the clone
+(Docker did not answer, or the read failed or took over 10 s), every `session` verb exits 1 with
+`503 Service Unavailable: could not read the agent sessions of clone '<CLONE>'`. That is not the
+same as a clone with no sessions, which `ls` reports on stderr and exits 0.
+
+### `rmng session tail <CLONE> <SESSION> [-f|--follow] [--tail <N>] [--full]`
+
+Print a session's newest transcript records, one per line: `HH:MM:SS  KIND  TEXT` in local
+time, with the date in front of a record from another day. A line break in the text continues
+on an indented line. The session itself (id, agent, status, name, title, and `read only` when
+it takes no messages) goes to stderr first, so stdout holds only the transcript.
+
+| `KIND` | Record |
+| --- | --- |
+| `operator` | a prompt the operator sent: typed into the session, or sent through RMNG |
+| `user` | any other user message |
+| `assistant` | the agent's text |
+| `tool <Name>` | a tool call, shown by its command, path, pattern or input |
+| `result` | a tool result: its first line and ` (+N bytes)`, the size of the rest of it |
+| `title`, `compact` | a new title, a compaction |
+
+A subagent's record carries its label in brackets: `[read:api] tool Read  src/auth.rs`. Text is
+cut at 280 characters. `--full` cuts it at 4000 instead and prints a result's later lines too. A
+result longer than 2500 characters is what the server keeps of it, with `--full` too: its first
+2000 and last 500 characters, with `[clipped, +N bytes]` between. `--tail <N>` sets how many
+records come first: the server's default is 40 and its maximum 400. While some client streams
+the session, those records come from the stream's shared ring and include subagent records.
+Otherwise they come from the end of the main transcript and hold none.
+
+`--follow` keeps the stream open and prints each new record about a second after the agent
+writes it. A status change prints `session is now <status>` on stderr. When the session ends,
+it prints `session ended` and exits 0. If the stream closes first, or the server sends nothing
+for 30 s, it exits 1. It does not reconnect.
+
+`--json` without `--follow` emits `{ session, records }`. With `--follow` it prints one JSON
+object per line, `{"event", "data"}`: first `snapshot` (data `{session, records}`), then
+`record` (one record) and `session` (the session, each time it changed), and last `gone`.
+
+### `rmng session send <CLONE> <SESSION> [--now] <TEXT>...`
+
+Send text to a session as its next message. The words after the session are joined with
+spaces, and `-` alone reads the text from stdin. Every word from the first word of the text on
+is text, even one spelled like a flag: `send c 49a5 add the --now flag` sends all five words and
+interrupts nothing. So `--now`, `--json` and `--server` go before the text.
+
+The server types the text into the session's tmux pane when it knows one, which is a real user
+turn. Otherwise it writes the text to Claude Code's messaging socket, where the session reads
+it as a message from the operator. `--now` interrupts the running turn first (in tmux it
+presses Escape). Without it, the running turn is not interrupted. A session whose `SEND` is `-`
+is refused (409).
+
+A `waiting` session has a dialog open, and text typed into its pane would answer the dialog
+instead of reaching the agent. Without `--now`, the server sends such a session the text on its
+messaging socket, where it waits for the dialog to close, and prints `via socket`. A waiting
+session without a socket is refused (409): answer the dialog with `session keys`, or send with
+`--now`, which dismisses the dialog with Escape before typing the text.
+
+Codex reports no `waiting`, and a Codex at its approval prompt reads `busy` with a tool call in
+`ACTIVITY`. Typed text would answer that prompt, so without `--now` a Codex with a tool call open
+is refused (409) and nothing is typed. `--now` presses Escape first, which declines the prompt or
+interrupts the running call.
+
+Prints `sent to <id> via tmux` (or `via socket`). `--json` emits `{ ok, via }`.
+
+### `rmng session keys <CLONE> <SESSION> <KEY>...`
+
+Press keys in the session's tmux pane, in order, by their tmux names: `1`, `2`, `Escape`,
+`Enter`, `Up`, `Down`. This answers a permission prompt or an `AskUserQuestion` menu, which
+`send` cannot. It works where `session ls --json` shows `keys: true`, and the server refuses
+any other session (409). `--json` emits `{ ok: true }`.
+
+```sh
+rmng session ls pega-we-142
+rmng session tail pega-we-142 49a5c0de -f
+rmng session send pega-we-142 49a5 'yes, go ahead'
+rmng session send pega-we-142 49a5 --now 'stop and summarize what you have'
+rmng session keys pega-we-142 49a5 1 Enter
 ```
 
 ### `rmng desktop <clone> <verb>`

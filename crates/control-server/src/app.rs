@@ -66,6 +66,11 @@ pub struct App {
     /// changes (`web::activate`) and read by the monitor to suppress a `working → idle`
     /// notification for a clone whose latest output the operator has already seen.
     pub views: Arc<crate::monitor::ViewTracker>,
+    /// Each clone's live agent sessions as last read, and the session tailers (see
+    /// [`crate::sessions`]).
+    pub sessions: Arc<crate::sessions::Book>,
+    /// The watch summary's latest value and stream (see [`crate::watch`]).
+    pub watch: Arc<crate::watch::WatchBus>,
     /// Filesystem root for state.json, chats, uploads, hosts mounts, secrets. NOT in
     /// `config.json` (nothing user-serviceable selects it): production passes
     /// [`wire::DATA_DIR`], tests pass a temp dir.
@@ -128,6 +133,8 @@ impl App {
             last_seen: Arc::new(crate::stuck::LastSeen::new()),
             logins: Arc::new(crate::oauth::Logins::new()),
             views: Arc::new(crate::monitor::ViewTracker::new()),
+            sessions: Arc::new(crate::sessions::Book::new()),
+            watch: Arc::new(crate::watch::WatchBus::new()),
             build_id: Arc::new(RwLock::new(boot_id())),
         }
     }

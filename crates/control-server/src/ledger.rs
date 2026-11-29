@@ -80,8 +80,9 @@ const MAX_READ_PER_FILE: u64 = 8 * 1024 * 1024;
 /// Subagent transcripts made that backlog several times larger: the largest clone measured holds
 /// 645 MB of them, which is about eleven passes, or five and a half minutes, before a first sight
 /// of it is caught up. That is the intended trade. Raising the budget would let one clone's
-/// history block the fleet's live tail, and the pass walks main transcripts before subagent ones
-/// (see [`session_files`]) so the conversation an operator had is never the part left waiting.
+/// history block the fleet's live tail, and the pass walks every agent's main transcripts before
+/// any subagent one (see [`pass_order`]) so the conversation an operator had is never the part
+/// left waiting.
 const MAX_READ_PER_CLONE: u64 = 64 * 1024 * 1024;
 
 /// Longest tool input kept, in characters. Enough for a command line, a file path plus a small
@@ -203,14 +204,16 @@ fn offsets_path(dir: &Path) -> PathBuf {
 /// (new inode) or truncated (`offset` past the end). Either restarts it from 0. `last_ts` and
 /// `last_title` are carried because the records that need them arrive without one: an `ai-title`
 /// line carries no timestamp of its own, and the CLI rewrites the title on almost every turn.
+///
+/// The live session tail (`crate::sessions`) keeps one of these per file too, in memory.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-struct FileState {
-    inode: u64,
-    offset: u64,
+pub(crate) struct FileState {
+    pub(crate) inode: u64,
+    pub(crate) offset: u64,
     #[serde(default, skip_serializing_if = "String::is_empty")]
-    last_ts: String,
+    pub(crate) last_ts: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
-    last_title: String,
+    pub(crate) last_title: String,
 }
 
 /// One clone's cursors, keyed by the transcript's path relative to the clone's home.
@@ -272,6 +275,50 @@ struct RawLine {
     message: Option<RawMessage>,
     #[serde(rename = "compactMetadata", default)]
     compact: Option<CompactMeta>,
+    /// Text Claude Code injects as a user turn that nobody typed: skill bodies, hook output,
+    /// and messages from other sessions.
+    #[serde(rename = "isMeta", default, deserialize_with = "lenient")]
+    is_meta: Option<bool>,
+    /// Who a user line came from: `human` for a prompt typed into the session, `peer` for a
+    /// message from another session's socket, `task-notification` for a background task.
+    #[serde(default, deserialize_with = "lenient")]
+    origin: Option<RawOrigin>,
+    /// The session's permission mode when this user line was written.
+    #[serde(rename = "permissionMode", default, deserialize_with = "lenient")]
+    permission_mode: Option<String>,
+}
+
+/// A field that only adds to what a line says: `None` when it is absent, `null`, or of a type
+/// other than `T`, so a new shape of it never costs the line its records.
+pub(crate) fn lenient<'de, D, T>(d: D) -> Result<Option<T>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: serde::de::DeserializeOwned,
+{
+    let v = Value::deserialize(d)?;
+    Ok(serde_json::from_value(v).ok())
+}
+
+#[derive(Debug, Deserialize)]
+struct RawOrigin {
+    #[serde(default, deserialize_with = "lenient")]
+    kind: Option<String>,
+    /// A peer message's text as the sender wrote it, without the receiver's header. Read
+    /// leniently too, so a body of another shape does not cost the origin its `kind`.
+    #[serde(default, deserialize_with = "lenient")]
+    body: Option<String>,
+}
+
+/// What a line says about itself besides its records. The ledger keeps every record and reads
+/// none of this. The live session tail drops meta lines and labels the operator's prompts.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub(crate) struct LineFacts {
+    pub(crate) is_meta: bool,
+    /// `origin.kind` of a user line.
+    pub(crate) origin: Option<String>,
+    /// `origin.body` of a peer message.
+    pub(crate) body: Option<String>,
+    pub(crate) permission_mode: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -413,18 +460,202 @@ fn tool_result_text(content: Option<&serde_json::Value>) -> String {
     clip_result(&parts.join("\n"))
 }
 
+/// A tool result's length in bytes before [`tool_result_text`] clipped it, read off the marker
+/// the clip leaves after the head. A result that was never clipped is its own length.
+pub(crate) fn result_len(text: &str) -> usize {
+    let Some((cut, _)) = text.char_indices().nth(MAX_TOOL_RESULT_CHARS) else {
+        return text.len();
+    };
+    let Some(rest) = text[cut..].strip_prefix(" [clipped, +") else {
+        return text.len();
+    };
+    let digits = rest.bytes().take_while(u8::is_ascii_digit).count();
+    let (Ok(dropped), Some(tail)) = (
+        rest[..digits].parse::<usize>(),
+        rest[digits..].strip_prefix(" bytes] "),
+    ) else {
+        return text.len();
+    };
+    cut + dropped + tail.len()
+}
+
+/// The fields a tool call is read by, in the order they are looked for: the shell command, the
+/// file, the search pattern, the directory searched, the address, the query, and what a
+/// subagent was asked to do.
+const HEADLINE_KEYS: [&str; 8] = [
+    "command",
+    "file_path",
+    "pattern",
+    "path",
+    "url",
+    "query",
+    "description",
+    "prompt",
+];
+
+/// What a person reads a tool call by: the first [`HEADLINE_KEYS`] field of its input object.
+/// A command given as a list of words (Codex's shell tool) is the words joined with spaces.
+fn headline_of(input: &serde_json::Map<String, Value>) -> Option<String> {
+    HEADLINE_KEYS
+        .iter()
+        .find_map(|k| match input.get(*k)? {
+            Value::String(s) => Some(s.clone()),
+            Value::Array(words) => words
+                .iter()
+                .map(Value::as_str)
+                .collect::<Option<Vec<&str>>>()
+                .map(|w| w.join(" ")),
+            _ => None,
+        })
+        .filter(|s| !s.trim().is_empty())
+}
+
+/// [`headline_of`] for an input given as JSON text. Text cut off partway, such as the 400
+/// characters of a tool input the hook probe keeps, is read as far as it goes.
+pub(crate) fn tool_headline(input: &str) -> Option<String> {
+    match serde_json::from_str::<Value>(input) {
+        Ok(Value::Object(map)) => return headline_of(&map),
+        Ok(_) => return None,
+        Err(_) => {}
+    }
+    let fields = leading_strings(input);
+    HEADLINE_KEYS.iter().find_map(|k| {
+        fields
+            .iter()
+            .find(|(key, value)| key == k && !value.trim().is_empty())
+            .map(|(_, value)| value.clone())
+    })
+}
+
+/// The top-level string fields of a JSON object that `text` holds the start of, in order. A
+/// string cut off by the end of `text` is kept as far as it got, with `…` after it.
+fn leading_strings(text: &str) -> Vec<(String, String)> {
+    let b = text.as_bytes();
+    let mut out = Vec::new();
+    let ws = |i: &mut usize| {
+        while b.get(*i).is_some_and(u8::is_ascii_whitespace) {
+            *i += 1;
+        }
+    };
+    let mut i = 0;
+    ws(&mut i);
+    if b.get(i) != Some(&b'{') {
+        return out;
+    }
+    i += 1;
+    loop {
+        ws(&mut i);
+        let Some((key, true)) = json_string_at(text, &mut i) else {
+            return out;
+        };
+        ws(&mut i);
+        if b.get(i) != Some(&b':') {
+            return out;
+        }
+        i += 1;
+        ws(&mut i);
+        match b.get(i) {
+            Some(b'"') => {
+                let Some((value, whole)) = json_string_at(text, &mut i) else {
+                    return out;
+                };
+                out.push((key, value));
+                if !whole {
+                    return out;
+                }
+            }
+            Some(_) if skip_json_value(b, &mut i) => {}
+            _ => return out,
+        }
+        ws(&mut i);
+        if b.get(i) != Some(&b',') {
+            return out;
+        }
+        i += 1;
+    }
+}
+
+/// The JSON string that starts at `text[*i]`, decoded, and whether it was whole. Moves `*i` past
+/// it. `None` when no string starts there or what is there does not decode.
+fn json_string_at(text: &str, i: &mut usize) -> Option<(String, bool)> {
+    let b = text.as_bytes();
+    if b.get(*i) != Some(&b'"') {
+        return None;
+    }
+    let start = *i;
+    let mut j = start + 1;
+    while j < b.len() && b[j] != b'"' {
+        j += if b[j] == b'\\' { 2 } else { 1 };
+    }
+    if j < b.len() {
+        *i = j + 1;
+        return serde_json::from_str::<String>(&text[start..=j])
+            .ok()
+            .map(|s| (s, true));
+    }
+    *i = b.len();
+    // Cut off: drop what may be half an escape (`\u00e` at the most) and close the string.
+    let mut cut = text.len();
+    for _ in 0..7 {
+        if let Ok(s) = serde_json::from_str::<String>(&format!("{}\"", &text[start..cut])) {
+            return Some((format!("{s}…"), false));
+        }
+        cut = text[..cut].char_indices().next_back()?.0;
+        if cut <= start {
+            return None;
+        }
+    }
+    None
+}
+
+/// Moves `*i` past the number, literal, array or object at `b[*i]`, to the `,` or `}` that ends
+/// it. `false` when the text ends first.
+fn skip_json_value(b: &[u8], i: &mut usize) -> bool {
+    let mut depth = 0usize;
+    while *i < b.len() {
+        match b[*i] {
+            b'"' => {
+                *i += 1;
+                while *i < b.len() && b[*i] != b'"' {
+                    *i += if b[*i] == b'\\' { 2 } else { 1 };
+                }
+                if *i >= b.len() {
+                    return false;
+                }
+            }
+            b'{' | b'[' => depth += 1,
+            b'}' | b']' if depth > 0 => depth -= 1,
+            b',' | b'}' if depth == 0 => return true,
+            _ => {}
+        }
+        *i += 1;
+    }
+    false
+}
+
 /// Turn one raw transcript line into the records it contributes, updating the transcript's
 /// carried-forward timestamp and title along the way.
 ///
 /// `session` is the fallback session id for a line that names none, which is the transcript's own
 /// file stem.
-fn distill(
+pub(crate) fn distill(
     clone: &str,
     session: &str,
     line: &str,
     st: &mut FileState,
     now: &str,
 ) -> Vec<LedgerRecord> {
+    distill_line(clone, session, line, st, now).0
+}
+
+/// [`distill`], plus what the line says about itself ([`LineFacts`]).
+pub(crate) fn distill_line(
+    clone: &str,
+    session: &str,
+    line: &str,
+    st: &mut FileState,
+    now: &str,
+) -> (Vec<LedgerRecord>, LineFacts) {
     // Pi lines never parse into anything below keeps: main sessions use `"type":"message"`
     // (no Claude Code line does) and child transcripts use `"recordType"`. The substring
     // pre-filter keeps every other agent on its single parse; only candidates pay for the
@@ -435,13 +666,33 @@ fn distill(
     {
         if let Ok(v) = serde_json::from_str::<serde_json::Value>(line) {
             if is_pi_line(&v) {
-                return distill_pi(clone, session, &v, st, now);
+                return (
+                    distill_pi(clone, session, &v, st, now),
+                    LineFacts::default(),
+                );
             }
         }
     }
     let Ok(raw) = serde_json::from_str::<RawLine>(line) else {
-        return Vec::new();
+        return (Vec::new(), LineFacts::default());
     };
+    let facts = LineFacts {
+        is_meta: raw.is_meta.unwrap_or(false),
+        body: raw.origin.as_ref().and_then(|o| o.body.clone()),
+        origin: raw.origin.as_ref().and_then(|o| o.kind.clone()),
+        permission_mode: raw.permission_mode.clone(),
+    };
+    (distill_raw(clone, session, raw, st, now), facts)
+}
+
+/// The records of one parsed Claude Code, Cursor or Codex line.
+fn distill_raw(
+    clone: &str,
+    session: &str,
+    raw: RawLine,
+    st: &mut FileState,
+    now: &str,
+) -> Vec<LedgerRecord> {
     if let Some(ts) = raw.timestamp.as_deref().filter(|t| !t.is_empty()) {
         st.last_ts = ts.to_string();
     }
@@ -578,6 +829,7 @@ fn distill_codex(
                 s => s,
             };
             let mut rec = emit("toolUse", clip(&asked, MAX_TOOL_INPUT_CHARS));
+            rec.summary = tool_headline(&asked).unwrap_or_default();
             rec.tool = text_at("name");
             rec.tool_id = text_at("call_id");
             vec![rec]
@@ -720,6 +972,7 @@ fn distill_pi(
                 .map(str::to_string)
                 .unwrap_or_default();
             let mut rec = emit("toolUse", clip(&args, MAX_TOOL_INPUT_CHARS));
+            rec.summary = tool_headline(&args).unwrap_or_default();
             rec.tool = str_at(v, "toolName");
             rec.tool_id = str_at(v, "toolCallId");
             vec![rec]
@@ -770,11 +1023,13 @@ fn distill_pi(
                                     ));
                                     said.clear();
                                 }
-                                let input = b
-                                    .get("arguments")
-                                    .map(|a| a.to_string())
-                                    .unwrap_or_default();
+                                let args = b.get("arguments");
+                                let input = args.map(|a| a.to_string()).unwrap_or_default();
                                 let mut rec = emit("toolUse", clip(&input, MAX_TOOL_INPUT_CHARS));
+                                rec.summary = args
+                                    .and_then(Value::as_object)
+                                    .and_then(headline_of)
+                                    .unwrap_or_default();
                                 rec.tool = str_at(b, "name");
                                 rec.tool_id = str_at(b, "id");
                                 out.push(rec);
@@ -841,8 +1096,14 @@ fn distill_message(
             Some("thinking") | Some("redacted_thinking") => {}
             Some("tool_use") => {
                 flush(&mut said, &mut out);
-                let input = b.input.map(|v| v.to_string()).unwrap_or_default();
+                let input = b.input.as_ref().map(|v| v.to_string()).unwrap_or_default();
                 let mut rec = emit("toolUse", clip(&input, MAX_TOOL_INPUT_CHARS));
+                rec.summary = b
+                    .input
+                    .as_ref()
+                    .and_then(Value::as_object)
+                    .and_then(headline_of)
+                    .unwrap_or_default();
                 rec.tool = b.name.unwrap_or_default();
                 rec.tool_id = b.id.unwrap_or_default();
                 out.push(rec);
@@ -896,29 +1157,76 @@ fn entry_name(entry: &std::fs::DirEntry) -> Option<String> {
 ///
 /// Both agents write a delegated task here, next to the transcript of the session that spawned it.
 /// A directory with none, or one that is not a session directory at all, reads as empty.
+///
+/// Claude Code's workflow agents sit one run directory deeper, as
+/// `subagents/workflows/<run>/agent-<id>.jsonl`, and on some clones they are the bulk of the work.
 fn subagent_files(dir: &Path, prefix: &str, name: &str, out: &mut Vec<Transcript>, cap: usize) {
-    let Ok(files) = std::fs::read_dir(dir.join("subagents")) else {
-        return;
-    };
-    for f in files.flatten() {
-        if out.len() >= cap {
-            return;
-        }
-        let path = f.path();
-        let Some(file) = entry_name(&f) else { continue };
-        if !f.file_type().map(|t| t.is_file()).unwrap_or(false)
-            || path.extension().is_none_or(|e| e != "jsonl")
-        {
-            continue;
-        }
+    for (rel, path) in subagent_paths(dir, cap.saturating_sub(out.len())) {
         out.push(Transcript {
-            key: format!("{prefix}/subagents/{file}"),
+            key: format!("{prefix}/{rel}"),
             name: name.to_string(),
             agent: agent_id_of(&path),
             path,
             sidechain: true,
         });
     }
+}
+
+/// The subagent transcripts of the session directory `dir`, at most `cap`, each with its path
+/// relative to `dir`: `subagents/<file>.jsonl` and `subagents/workflows/<run>/agent-<id>.jsonl`.
+/// Symlinks are neither read nor descended into.
+pub(crate) fn subagent_paths(dir: &Path, cap: usize) -> Vec<(String, PathBuf)> {
+    let mut out: Vec<(String, PathBuf)> = Vec::new();
+    let Ok(files) = std::fs::read_dir(dir.join("subagents")) else {
+        return out;
+    };
+    let mut runs: Vec<(String, PathBuf)> = Vec::new();
+    for f in files.flatten() {
+        if out.len() >= cap {
+            return out;
+        }
+        let path = f.path();
+        let Some(file) = entry_name(&f) else { continue };
+        let Ok(kind) = f.file_type() else { continue };
+        if kind.is_dir() && file == "workflows" {
+            let Ok(dirs) = std::fs::read_dir(&path) else {
+                continue;
+            };
+            for run in dirs.flatten() {
+                if run.file_type().is_ok_and(|t| t.is_dir()) {
+                    if let Some(r) = entry_name(&run) {
+                        runs.push((r, run.path()));
+                    }
+                }
+            }
+            continue;
+        }
+        if !kind.is_file() || path.extension().is_none_or(|e| e != "jsonl") {
+            continue;
+        }
+        out.push((format!("subagents/{file}"), path));
+    }
+    for (run, run_dir) in runs {
+        let Ok(files) = std::fs::read_dir(&run_dir) else {
+            continue;
+        };
+        for f in files.flatten() {
+            if out.len() >= cap {
+                return out;
+            }
+            let path = f.path();
+            let Some(file) = entry_name(&f) else { continue };
+            if !f.file_type().is_ok_and(|t| t.is_file())
+                || !file.starts_with("agent-")
+                || path.extension().is_none_or(|e| e != "jsonl")
+            {
+                continue;
+            }
+            out.push((format!("subagents/workflows/{run}/{file}"), path));
+        }
+    }
+    out.sort();
+    out
 }
 
 /// Every Claude Code transcript under `home`, at most `cap` of them.
@@ -1182,91 +1490,32 @@ fn pi_session_files(home: &Path, cap: usize) -> Vec<Transcript> {
 /// hole. Only whole lines are consumed: a partial trailing line means the CLI is mid-append, and
 /// it is read complete on the next pass.
 fn tail_file(clone: &str, t: &Transcript, dir: &Path, offsets: &mut Offsets) -> u64 {
-    use std::os::unix::fs::MetadataExt;
     let src = t.path.as_path();
     let name = t.name.clone();
     let key = t.key.clone();
-    let Ok(meta) = std::fs::metadata(src) else {
-        return 0;
-    };
-    // Regular files only. A clone can point one of these paths at a FIFO, and opening a FIFO with
-    // no writer blocks forever inside the serial pass.
-    if !meta.is_file() {
-        return 0;
-    }
-    let inode = meta.ino();
-    let len = meta.len();
-
-    let mut st = match offsets.get(&key) {
-        Some(prev) if prev.inode == inode && prev.offset <= len => prev.clone(),
-        // Replaced or truncated: nothing about the old cursor describes this file.
-        _ => FileState {
-            inode,
-            offset: 0,
-            ..Default::default()
-        },
-    };
-    st.inode = inode;
-    if st.offset >= len {
+    let mut st = offsets.get(&key).cloned().unwrap_or_default();
+    let Some(new) = read_new_lines(src, &mut st, MAX_READ_PER_FILE) else {
+        // Keeps a reset cursor for a replaced or truncated file.
         offsets.insert(key, st);
         return 0;
-    }
-
-    let Ok(mut file) = std::fs::File::open(src) else {
-        return 0;
     };
-    if file.seek(SeekFrom::Start(st.offset)).is_err() {
-        return 0;
-    }
-    let want = (len - st.offset).min(MAX_READ_PER_FILE);
-    let mut buf: Vec<u8> = Vec::new();
-    // `take` plus `read_to_end` rather than one `read`, which is free to come back short.
-    if file.take(want).read_to_end(&mut buf).is_err() {
-        return 0;
-    }
-
-    let Some(last_nl) = buf.iter().rposition(|b| *b == b'\n') else {
-        // No line break in a full window means there is no terminator within the cap, and leaving
-        // the cursor put would re-read the same eight megabytes forever. Skip the region instead.
-        if want >= MAX_READ_PER_FILE {
-            tracing::warn!(
-                target: "ledger",
-                "no line break in {want} bytes of {}; skipping the region",
-                src.display()
-            );
-            st.offset += want;
-            offsets.insert(key, st);
-            return want;
-        }
-        return 0;
-    };
-    let consumed = last_nl + 1;
 
     let session = name.trim_end_matches(".ndjson").to_string();
     // One stamp for the pass, for the lines that carry none of their own. See `distill`.
-    let now = crate::docker::epoch_to_rfc3339(
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0, |d| d.as_secs() as i64),
-    );
+    let now = now_rfc3339();
     let mut body = String::new();
-    for line in buf[..consumed].split(|b| *b == b'\n') {
+    for line in new.bytes.split(|b| *b == b'\n') {
         let Ok(text) = std::str::from_utf8(line) else {
             continue;
         };
         if text.trim().is_empty() {
             continue;
         }
-        for mut rec in distill(clone, &session, text, &mut st, &now) {
-            // Where the file sits is the authority on whose turn this is. A subagent transcript
-            // carries `isSidechain` on every line, but nothing forces it to, and the file name is
-            // the only place the agent id is guaranteed.
-            if t.sidechain {
-                rec.sidechain = true;
-                if rec.agent_id.is_empty() {
-                    rec.agent_id.clone_from(&t.agent);
-                }
-            }
+        for rec in own_records(
+            distill(clone, &session, text, &mut st, &now),
+            t.sidechain,
+            &t.agent,
+        ) {
             if let Ok(json) = serde_json::to_string(&rec) {
                 body.push_str(&json);
                 body.push('\n');
@@ -1280,9 +1529,107 @@ fn tail_file(clone: &str, t: &Transcript, dir: &Path, offsets: &mut Offsets) -> 
             return 0; // Cursor stays put, so the same bytes are distilled again next pass.
         }
     }
-    st.offset += consumed as u64;
+    st.offset += new.consumed;
     offsets.insert(key, st);
-    consumed as u64
+    new.consumed
+}
+
+/// This moment as RFC3339, the stamp a line with no time of its own takes.
+pub(crate) fn now_rfc3339() -> String {
+    crate::docker::epoch_to_rfc3339(
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_secs() as i64),
+    )
+}
+
+/// `recs` as read from a file whose place says whose turn it is.
+///
+/// Where the file sits is the authority on that. A subagent transcript carries `isSidechain` on
+/// every line, but nothing forces it to, and the file name is the only place the agent id is
+/// guaranteed.
+pub(crate) fn own_records(
+    mut recs: Vec<LedgerRecord>,
+    sidechain: bool,
+    agent: &str,
+) -> Vec<LedgerRecord> {
+    if sidechain {
+        for rec in &mut recs {
+            rec.sidechain = true;
+            if rec.agent_id.is_empty() {
+                rec.agent_id = agent.to_string();
+            }
+        }
+    }
+    recs
+}
+
+/// The whole lines appended to a file since `st.offset`, read by [`read_new_lines`].
+pub(crate) struct NewLines {
+    /// Whole lines, each ending in a line break. Empty when a region with no line break was
+    /// skipped.
+    pub(crate) bytes: Vec<u8>,
+    /// How far the caller moves `offset` once it has used `bytes`.
+    pub(crate) consumed: u64,
+}
+
+/// What a transcript gained since `st.offset`, at most `max` bytes, in whole lines only. The
+/// one reader the ledger and the live session tail (`crate::sessions`) share.
+///
+/// `st` is reset to the start when the file is another inode or shorter than the offset, which
+/// is a replaced or a truncated file. The offset itself is never moved here: the caller moves it
+/// by [`NewLines::consumed`] once it has used the bytes, so a failed append re-reads them.
+///
+/// `None` when there is nothing whole to read. A partial trailing line means the CLI is
+/// mid-append, and it is read complete next time. Only regular files are read: a clone can
+/// point one of these paths at a FIFO, and opening a FIFO with no writer blocks forever.
+pub(crate) fn read_new_lines(path: &Path, st: &mut FileState, max: u64) -> Option<NewLines> {
+    use std::os::unix::fs::MetadataExt;
+    let meta = std::fs::metadata(path).ok()?;
+    if !meta.is_file() {
+        return None;
+    }
+    let inode = meta.ino();
+    let len = meta.len();
+    if st.inode != inode || st.offset > len {
+        // Replaced or truncated: nothing about the old cursor describes this file.
+        *st = FileState {
+            inode,
+            ..Default::default()
+        };
+    }
+    if st.offset >= len {
+        return None;
+    }
+
+    let mut file = std::fs::File::open(path).ok()?;
+    file.seek(SeekFrom::Start(st.offset)).ok()?;
+    let want = (len - st.offset).min(max);
+    let mut buf: Vec<u8> = Vec::new();
+    // `take` plus `read_to_end` rather than one `read`, which is free to come back short.
+    file.take(want).read_to_end(&mut buf).ok()?;
+
+    let Some(last_nl) = buf.iter().rposition(|b| *b == b'\n') else {
+        // No line break in a full window means there is no terminator within the cap, and leaving
+        // the cursor put would re-read the same window forever. Skip the region instead.
+        if want >= max {
+            tracing::warn!(
+                target: "ledger",
+                "no line break in {want} bytes of {}; skipping the region",
+                path.display()
+            );
+            return Some(NewLines {
+                bytes: Vec::new(),
+                consumed: want,
+            });
+        }
+        return None;
+    };
+    buf.truncate(last_nl + 1);
+    Some(NewLines {
+        consumed: buf.len() as u64,
+        bytes: buf,
+    })
 }
 
 fn append(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
@@ -1291,6 +1638,19 @@ fn append(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
         .append(true)
         .open(path)?;
     f.write_all(bytes)
+}
+
+/// The order one pass reads a clone's transcripts in: every agent's main transcripts, then every
+/// subagent transcript, each group in the order the agents are listed.
+///
+/// [`MAX_READ_PER_CLONE`] is spent in this order. A backlog of delegated work (a first sight of a
+/// clone's workflow agents, say) then waits behind the live Cursor, Codex and Pi conversations
+/// rather than holding them back for as many passes as it takes to drain.
+fn pass_order(lists: [&[Transcript]; 4]) -> Vec<&Transcript> {
+    let mut all: Vec<&Transcript> = lists.into_iter().flatten().collect();
+    // Stable, so each group keeps the agents' order and each agent's own path order.
+    all.sort_by_key(|t| t.sidechain);
+    all
 }
 
 /// One clone's tail pass. Creates the clone's ledger directory whether or not it has transcripts,
@@ -1313,12 +1673,7 @@ fn tail_clone(clone: &str, home: &Path, dir: &Path) {
     let codex = codex_session_files(home, left);
     left = left.saturating_sub(codex.len());
     let pi = pi_session_files(home, left);
-    for src in claude
-        .iter()
-        .chain(cursor.iter())
-        .chain(codex.iter())
-        .chain(pi.iter())
-    {
+    for src in pass_order([&claude, &cursor, &codex, &pi]) {
         if budget == 0 {
             break; // Backlog drains over the next few passes.
         }
@@ -1626,6 +1981,46 @@ mod tests {
 
     /// The stamp a line with no timestamp of its own gets: the moment the ledger read it.
     const READ_AT: &str = "2026-08-04T23:30:00Z";
+
+    /// A pass reads every agent's main transcripts before any subagent one, so a Claude Code
+    /// backlog of workflow agents cannot spend the budget a live Codex conversation needs.
+    #[test]
+    fn a_pass_reads_every_main_transcript_before_any_subagent_one() {
+        let t = |path: &str, sidechain: bool| Transcript {
+            path: PathBuf::from(path),
+            key: path.to_string(),
+            name: String::new(),
+            sidechain,
+            agent: String::new(),
+        };
+        let claude = [
+            t("claude/s1.jsonl", false),
+            t("claude/s1/subagents/agent-a.jsonl", true),
+            t("claude/s1/subagents/workflows/r1/agent-b.jsonl", true),
+        ];
+        let cursor = [t("cursor/c1.jsonl", false)];
+        let codex = [t("codex/rollout-1.jsonl", false)];
+        let pi = [
+            t("pi/main.jsonl", false),
+            t("pi/run_agent_transcript.jsonl", true),
+        ];
+        let order: Vec<&str> = pass_order([&claude, &cursor, &codex, &pi])
+            .into_iter()
+            .map(|t| t.key.as_str())
+            .collect();
+        assert_eq!(
+            order,
+            [
+                "claude/s1.jsonl",
+                "cursor/c1.jsonl",
+                "codex/rollout-1.jsonl",
+                "pi/main.jsonl",
+                "claude/s1/subagents/agent-a.jsonl",
+                "claude/s1/subagents/workflows/r1/agent-b.jsonl",
+                "pi/run_agent_transcript.jsonl",
+            ]
+        );
+    }
 
     #[test]
     fn a_cursor_message_distills_the_same_way_a_claude_one_does() {
@@ -1981,6 +2376,134 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 
+    /// Workflow agents sit a run directory deeper than other subagents, and the ledger tails
+    /// them under the session that ran the workflow. Their `meta.json` is not a transcript.
+    #[test]
+    fn a_workflow_agent_is_tailed_with_its_session() {
+        let root = temp_dir("workflow");
+        let home = root.join("home");
+        let dir = root.join("ledger/c1");
+        write_transcript(&home, "p", "sess", &["{}"]);
+        let run = home.join(".claude/projects/p/sess/subagents/workflows/run-1");
+        std::fs::create_dir_all(&run).unwrap();
+        std::fs::write(
+            run.join("agent-ab824b01d258eb07e.jsonl"),
+            "{\"type\":\"assistant\",\"sessionId\":\"sess\",\"timestamp\":\"2026-11-29T06:00:00.000Z\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"workflow finding\"}]}}\n",
+        )
+        .unwrap();
+        std::fs::write(run.join("agent-ab824b01d258eb07e.meta.json"), "{}").unwrap();
+
+        let found = session_files(&home, MAX_SESSION_FILES);
+        let keys: Vec<&str> = found.iter().map(|t| t.key.as_str()).collect();
+        assert_eq!(
+            keys,
+            vec![
+                "p/sess.jsonl",
+                "p/sess/subagents/workflows/run-1/agent-ab824b01d258eb07e.jsonl"
+            ]
+        );
+        assert_eq!(found[1].agent, "ab824b01d258eb07e");
+
+        tail_clone("c1", &home, &dir);
+        let body = std::fs::read_to_string(dir.join("sess.ndjson")).unwrap();
+        let rec: LedgerRecord = serde_json::from_str(body.lines().next().unwrap()).unwrap();
+        assert_eq!(rec.text, "workflow finding");
+        assert!(rec.sidechain);
+        assert_eq!(rec.agent_id, "ab824b01d258eb07e");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// The shared reader takes whole lines only, leaves the offset for its caller to move, and
+    /// starts over on a replaced file.
+    #[test]
+    fn the_shared_reader_takes_whole_lines_and_resets_on_a_new_file() {
+        let root = temp_dir("reader");
+        std::fs::create_dir_all(&root).unwrap();
+        let path = root.join("t.jsonl");
+        std::fs::write(&path, "one\ntw").unwrap();
+        let mut st = FileState::default();
+        let new = read_new_lines(&path, &mut st, 1024).unwrap();
+        assert_eq!((new.bytes.as_slice(), new.consumed), (&b"one\n"[..], 4));
+        assert_eq!(st.offset, 0, "the caller moves the offset");
+        st.offset += new.consumed;
+        assert!(
+            read_new_lines(&path, &mut st, 1024).is_none(),
+            "a torn line waits"
+        );
+        append(&path, b"o\n").unwrap();
+        assert_eq!(
+            read_new_lines(&path, &mut st, 1024).unwrap().bytes,
+            b"two\n"
+        );
+        st.offset = 8;
+        st.last_title = "old".into();
+        std::fs::remove_file(&path).unwrap();
+        std::fs::write(&path, "x\n").unwrap();
+        let new = read_new_lines(&path, &mut st, 1024).unwrap();
+        assert_eq!(new.bytes, b"x\n");
+        assert!(st.last_title.is_empty(), "a new file starts a new cursor");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// A fact of another type reads as absent, and the line keeps its records.
+    #[test]
+    fn a_line_keeps_its_records_when_a_fact_has_another_type() {
+        let mut st = FileState::default();
+        let (recs, facts) = distill_line(
+            "c",
+            "s",
+            r#"{"type":"user","isMeta":"true","origin":"cli","permissionMode":5,"message":{"content":"still here"}}"#,
+            &mut st,
+            READ_AT,
+        );
+        assert_eq!(recs.len(), 1, "the line's message is kept");
+        assert!(!facts.is_meta);
+        assert_eq!(facts.origin, None);
+        assert_eq!(facts.permission_mode, None);
+        let (recs, facts) = distill_line(
+            "c",
+            "s",
+            r#"{"type":"user","isMeta":1,"origin":{"kind":"peer","body":[{"type":"text","text":"hi"}]},"message":{"content":"header hi"}}"#,
+            &mut st,
+            READ_AT,
+        );
+        assert_eq!(recs.len(), 1, "a body of content blocks keeps the line");
+        assert!(!facts.is_meta);
+        assert_eq!(
+            facts.origin.as_deref(),
+            Some("peer"),
+            "and the origin its kind"
+        );
+        assert_eq!(facts.body, None);
+    }
+
+    /// A meta line and a typed prompt read the same records as before, and say which they are.
+    #[test]
+    fn a_line_says_whether_it_is_meta_and_who_sent_it() {
+        let mut st = FileState::default();
+        let (recs, facts) = distill_line(
+            "c",
+            "s",
+            r#"{"type":"user","isMeta":true,"origin":{"kind":"peer","body":"hi"},"permissionMode":"bypassPermissions","message":{"content":"header hi"}}"#,
+            &mut st,
+            READ_AT,
+        );
+        assert_eq!(recs.len(), 1, "the ledger keeps meta lines");
+        assert!(facts.is_meta);
+        assert_eq!(facts.origin.as_deref(), Some("peer"));
+        assert_eq!(facts.body.as_deref(), Some("hi"));
+        assert_eq!(facts.permission_mode.as_deref(), Some("bypassPermissions"));
+        let (_, facts) = distill_line(
+            "c",
+            "s",
+            r#"{"type":"user","origin":{"kind":"human"},"message":{"content":"go"}}"#,
+            &mut st,
+            READ_AT,
+        );
+        assert!(!facts.is_meta);
+        assert_eq!(facts.origin.as_deref(), Some("human"));
+    }
+
     #[test]
     fn a_subagents_turn_is_filed_under_the_session_that_spawned_it() {
         let root = temp_dir("sidechain");
@@ -2164,6 +2687,79 @@ mod tests {
         let budget = MAX_TOOL_RESULT_CHARS + MAX_TOOL_RESULT_TAIL_CHARS;
         assert!(recs[0].text.chars().count() < budget + 40);
         assert!(recs[0].text.contains("clipped"));
+    }
+
+    /// The clipped result still says how long the result was, and a short one is its own length.
+    #[test]
+    fn a_clipped_result_gives_back_its_length() {
+        let big = format!("héllo\n{}", "é".repeat(500_000));
+        let clipped = tool_result_text(Some(&Value::String(big.clone())));
+        assert!(clipped.len() < 6_000);
+        assert_eq!(result_len(&clipped), big.len());
+        assert_eq!(result_len("ok 12 passed"), 12);
+        // Just past the head, and short enough to be kept whole.
+        let whole = "x".repeat(MAX_TOOL_RESULT_CHARS + 100);
+        assert_eq!(
+            result_len(&tool_result_text(Some(&Value::String(whole)))),
+            2100
+        );
+    }
+
+    /// A long input is clipped, but the record is still read by its command or path, which is
+    /// taken before the clip. serde_json sorts keys, so a Write's `content` comes before its
+    /// `file_path` in the clipped text.
+    #[test]
+    fn a_tool_call_is_read_by_its_headline_from_the_whole_input() {
+        let mut st = FileState::default();
+        let big = "y".repeat(5_000);
+        let line = format!(
+            r#"{{"type":"assistant","sessionId":"s1","timestamp":"2026-08-01T10:00:00.000Z","message":{{"content":[{{"type":"tool_use","id":"t","name":"Write","input":{{"file_path":"/w/src/big.rs","content":"{big}"}}}}]}}}}"#
+        );
+        let recs = distill("c", "s1", &line, &mut st, READ_AT);
+        assert!(
+            recs[0].text.starts_with(r#"{"content":"yyy"#),
+            "{}",
+            recs[0].text
+        );
+        assert_eq!(recs[0].summary, "/w/src/big.rs");
+        let line = r#"{"type":"assistant","sessionId":"s1","message":{"content":[{"type":"tool_use","id":"g","name":"Grep","input":{"path":"/w/src","pattern":"fn main"}}]}}"#;
+        let recs = distill("c", "s1", line, &mut st, READ_AT);
+        assert_eq!(recs[0].summary, "fn main", "the pattern, not the directory");
+        // A Codex shell call names its command as a list of words.
+        let line = r#"{"type":"response_item","timestamp":"2026-08-01T10:00:00.000Z","payload":{"type":"function_call","name":"shell","call_id":"c1","arguments":"{\"command\":[\"bash\",\"-lc\",\"cargo test\"],\"workdir\":\"/w\"}"}}"#;
+        let recs = distill("c", "s1", line, &mut st, READ_AT);
+        assert_eq!(recs[0].kind, "toolUse");
+        assert_eq!(recs[0].summary, "bash -lc cargo test");
+        // Nothing to read it by.
+        let line = r#"{"type":"assistant","sessionId":"s1","message":{"content":[{"type":"tool_use","id":"t2","name":"TodoWrite","input":{"todos":[]}}]}}"#;
+        assert_eq!(distill("c", "s1", line, &mut st, READ_AT)[0].summary, "");
+    }
+
+    /// The hook probe keeps 400 characters of a tool input, so its JSON is often cut off. The
+    /// headline is read as far as the text goes.
+    #[test]
+    fn a_headline_reads_through_input_cut_off_partway() {
+        assert_eq!(
+            tool_headline(r#"{"command": "cargo test", "description": "run"}"#).as_deref(),
+            Some("cargo test")
+        );
+        let cut = r#"{"file_path": "/w/a.rs", "content": "fn main() {\n    println!(\"hi"#;
+        assert_eq!(tool_headline(cut).as_deref(), Some("/w/a.rs"));
+        let long = r#"{"command": "cat <<'EOF' > /w/notes.md\nline one\nline tw"#;
+        assert_eq!(
+            tool_headline(long).as_deref(),
+            Some("cat <<'EOF' > /w/notes.md\nline one\nline tw…")
+        );
+        // A value before the headline that is not a string is stepped over.
+        let nested = r#"{"edits": [{"old": "a, b", "new": "}"}], "timeout": 5, "path": "/w"#;
+        assert_eq!(tool_headline(nested).as_deref(), Some("/w…"));
+        // Cut inside an escape.
+        assert_eq!(
+            tool_headline(r#"{"command": "echo caf\u00e"#).as_deref(),
+            Some("echo caf…")
+        );
+        assert_eq!(tool_headline("*** Begin Patch"), None);
+        assert_eq!(tool_headline(r#"{"todos": [1, 2"#), None);
     }
 
     #[test]

@@ -659,7 +659,7 @@ fn toml_table_header(line: &str) -> Option<String> {
 const RMNG_CLI_SKILL_MD: &str = concat!(
     r#"---
 name: rmng-cli
-description: "Use when you need to manage the RMNG clone fleet from inside a clone: list clones, create or destroy clones, open an SSH/exec session into another clone, drive a clone's desktop, manage presets and agent accounts, or search what other clones have already worked through in their own transcripts. Covers the `rmng` command-line tool."
+description: "Use when you need to manage the RMNG clone fleet from inside a clone: list clones, create or destroy clones, open an SSH/exec session into another clone, drive a clone's desktop, manage presets and agent accounts, search what other clones have already worked through in their own transcripts, or read and message the live agent sessions running inside a clone (`rmng session ls`, `tail`, `send`, `keys`). Covers the `rmng` command-line tool."
 ---
 
 "#,

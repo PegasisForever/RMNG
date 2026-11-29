@@ -998,6 +998,17 @@ async fn poll_once(poll: &mut FleetPoll, app: &App, probe: &impl FleetProbe) {
             crate::chat::ensure_listener(app, host);
         }
     }
+    // The session reads the watch summary counts from, refreshed off the tick so a slow clone
+    // never delays the next one.
+    crate::sessions::Book::refresh_in_background(
+        app,
+        update
+            .active
+            .iter()
+            .filter(|h| update.states.get(&h.id).is_some_and(|s| *s != MonitorState::Offline))
+            .map(|h| h.id.clone())
+            .collect(),
+    );
 
     update.apply(app);
 }

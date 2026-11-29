@@ -2,7 +2,7 @@
 //! clones is the desktop MCP's job (computer use), and code moves via git.
 //!
 //! Structure is uniform **noun → verb**: `rmng <noun> <verb> [<clone>] [flags]`. The nouns are
-//! `clone` (the fleet unit), `account`, `op`, `ledger`, `board`, and `desktop`. One list verb (`ls`), one
+//! `clone` (the fleet unit), `account`, `op`, `ledger`, `session`, `board`, and `desktop`. One list verb (`ls`), one
 //! destroy verb (`rm`); the target is always a positional `<clone>`.
 
 use std::path::PathBuf;
@@ -51,6 +51,10 @@ pub enum Cmd {
     /// Search the distilled transcripts of every clone, retired clones included
     #[command(subcommand)]
     Ledger(LedgerCmd),
+    /// The live agent sessions inside a clone (Claude Code, Codex, Cursor): list them, read
+    /// one's transcript as it is written, and send it text or keys
+    #[command(subcommand)]
+    Session(SessionCmd),
     /// The board (the web app's Clones tab): which column each clone sits in
     #[command(subcommand)]
     Board(BoardCmd),
@@ -477,6 +481,66 @@ pub enum LedgerCmd {
         /// How many bytes to read (server caps this at 1 MiB)
         #[arg(long, default_value_t = 64 * 1024)]
         len: u64,
+    },
+}
+
+/// `rmng session <verb>`: the agent sessions running inside one clone.
+///
+/// A session is named by its id or a unique prefix of at least 4 characters of it, as the `ID`
+/// column of `session ls` shows it.
+#[derive(Subcommand, Debug)]
+pub enum SessionCmd {
+    /// List a clone's live agent sessions, busy and waiting ones first
+    Ls {
+        /// Clone id
+        clone: String,
+    },
+    /// Print a session's newest transcript records, and with --follow each new one as it is
+    /// written
+    Tail {
+        /// Clone id
+        clone: String,
+        /// Session id, or a unique prefix of at least 4 characters of it
+        session: String,
+        /// Keep printing new records until the session ends (Ctrl-C stops)
+        #[arg(short = 'f', long)]
+        follow: bool,
+        /// How many of the newest records to print first. Omitted: the server's 40. The
+        /// server gives at most 400
+        #[arg(long, value_name = "N")]
+        tail: Option<usize>,
+        /// Cut each record at 4000 characters instead of 280, and print a tool result's later
+        /// lines too. A long result is what the server keeps of it: its first 2000 and last 500
+        /// characters
+        #[arg(long)]
+        full: bool,
+    },
+    /// Send text to a session as its next message: typed into its tmux pane, else through
+    /// Claude Code's messaging socket
+    Send {
+        /// Clone id
+        clone: String,
+        /// Session id, or a unique prefix of at least 4 characters of it
+        session: String,
+        /// The text. Several words are joined with spaces. `-` reads the text from stdin.
+        /// Every word from the first one on is text, so `--now` goes before it
+        #[arg(required = true, trailing_var_arg = true, allow_hyphen_values = true)]
+        text: Vec<String>,
+        /// Interrupt the session's running turn first. Without it the turn is not interrupted.
+        /// Only before the text
+        #[arg(long)]
+        now: bool,
+    },
+    /// Press keys in a session's tmux pane, to answer a permission prompt or an
+    /// AskUserQuestion menu
+    Keys {
+        /// Clone id
+        clone: String,
+        /// Session id, or a unique prefix of at least 4 characters of it
+        session: String,
+        /// tmux key names, pressed in order: `1`, `2`, `Escape`, `Enter`, `Up`, `Down`
+        #[arg(required = true)]
+        keys: Vec<String>,
     },
 }
 
@@ -1007,6 +1071,79 @@ mod tests {
             cli.cmd,
             Cmd::Ledger(LedgerCmd::Read { ref clone, ref session, offset: 4096, len: 65536 })
                 if clone == "pega-we-142" && session == "sess-1"
+        ));
+    }
+
+    /// `session tail` takes its flags anywhere, and the defaults are left to the server.
+    #[test]
+    fn session_tail_takes_follow_tail_and_full() {
+        let cli = Cli::parse_from(["rmng", "session", "tail", "c1", "49a5", "-f", "--tail", "5"]);
+        assert!(matches!(
+            cli.cmd,
+            Cmd::Session(SessionCmd::Tail { ref clone, ref session, follow: true, tail: Some(5), full: false })
+                if clone == "c1" && session == "49a5"
+        ));
+        let cli = Cli::parse_from(["rmng", "session", "tail", "c1", "49a5", "--full"]);
+        assert!(matches!(
+            cli.cmd,
+            Cmd::Session(SessionCmd::Tail {
+                follow: false,
+                tail: None,
+                full: true,
+                ..
+            })
+        ));
+        assert!(Cli::try_parse_from(["rmng", "session", "tail", "c1"]).is_err());
+        assert!(Cli::try_parse_from(["rmng", "session", "ls"]).is_err());
+    }
+
+    /// The text is every word after the session. A word in it that is spelled like a flag is
+    /// text, so `--now` and the global flags count only before the text.
+    #[test]
+    fn session_send_takes_every_word_from_the_text_on_as_text() {
+        let send = |words: &[&str]| {
+            let cli = Cli::try_parse_from(words).unwrap();
+            match cli.cmd {
+                Cmd::Session(SessionCmd::Send { text, now, .. }) => {
+                    (text, now, cli.server, cli.json)
+                }
+                other => panic!("wrong cmd: {other:?}"),
+            }
+        };
+        let (text, now, _, _) = send(&[
+            "rmng", "session", "send", "c1", "49a5", "--now", "yes,", "go", "ahead",
+        ]);
+        assert_eq!(text, ["yes,", "go", "ahead"]);
+        assert!(now);
+        let (text, now, server, json) = send(&[
+            "rmng", "session", "send", "c1", "49a5", "add", "the", "--now", "flag", "and", "retry",
+            "with", "--server", "foo", "--json",
+        ]);
+        assert_eq!(
+            text,
+            [
+                "add", "the", "--now", "flag", "and", "retry", "with", "--server", "foo", "--json"
+            ]
+        );
+        assert!(!now, "a flag word inside the text interrupts nothing");
+        assert_eq!((server, json), (None, false));
+        // A text that starts with a dash needs no `--`, and `--` still works.
+        let (text, now, _, _) = send(&["rmng", "session", "send", "c1", "49a5", "-x", "--now"]);
+        assert_eq!(
+            (text, now),
+            (vec!["-x".to_string(), "--now".to_string()], false)
+        );
+        let (text, _, _, _) = send(&["rmng", "session", "send", "c1", "49a5", "--", "-x", "--now"]);
+        assert_eq!(text, ["-x", "--now"]);
+        assert!(Cli::try_parse_from(["rmng", "session", "send", "c1", "49a5"]).is_err());
+        assert!(Cli::try_parse_from(["rmng", "session", "keys", "c1", "49a5"]).is_err());
+        let cli = Cli::parse_from([
+            "rmng", "session", "keys", "c1", "49a5", "2", "Enter", "--json",
+        ]);
+        assert!(cli.json);
+        assert!(matches!(
+            cli.cmd,
+            Cmd::Session(SessionCmd::Keys { ref keys, .. }) if keys == &["2", "Enter"]
         ));
     }
 

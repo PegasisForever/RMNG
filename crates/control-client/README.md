@@ -17,6 +17,11 @@ never its own schema.
 - Typed wrappers for the fleet actions: `activate`, `start_clone` (`POST /api/clone` and
   `POST /api/fork`, both taking a `wire::CloneRequest`), `delete`, `images`/`image_pull`/`image_commit`/`image_delete`,
   `claude_swap`/`codex_swap`, `config` (redacted).
+- Agent sessions: `sessions`, `session`, `session_events` (the `/events` stream as typed
+  `SessionEvent`s, ending after `Gone`, or with an error after 30 s of silence),
+  `session_message` and `session_keys`. A route the server lacks fails with `the server at
+  <URL> has no <route> route`, because an older server answers an unknown GET with the web
+  app's page (200) and an unknown POST with 405.
 - `SseParser` — incremental SSE frame parser (`event:`/`data:` fields, `:` comment
   keep-alives, blank-line terminators, chunk-split reassembly incl. multi-byte UTF-8).
 
@@ -42,4 +47,6 @@ cargo run -p control-client --bin rmng-fps -- <host>[:port] [monitor]   # port 9
 ## Tests
 
 `cargo test -p control-client`: the SSE parser (named vs. default events, comment
-keep-alives, CRLF, frames + multi-byte UTF-8 split across chunks).
+keep-alives, CRLF, frames + multi-byte UTF-8 split across chunks), and the session calls
+against a one-shot local HTTP listener (a missing route, an API error, the event stream in
+order, a silent stream).

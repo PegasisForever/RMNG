@@ -441,6 +441,36 @@ pub fn is_busy(app: &App, host_id: &str) -> bool {
             .is_some_and(|l| l.busy)
 }
 
+/// What the host agent is doing right now, while it is busy: the same line the chat snapshot
+/// carries as `activity`.
+pub fn activity(app: &App, host_id: &str) -> Option<String> {
+    if !is_busy(app, host_id) {
+        return None;
+    }
+    app.chat
+        .live
+        .lock()
+        .unwrap()
+        .get(host_id)
+        .and_then(|l| l.activity.clone())
+}
+
+/// `snapshot` (a chat snapshot's JSON) with its `messages` cut to the last `tail`, or as it is
+/// with no `tail`.
+pub fn tail_snapshot(snapshot: String, tail: Option<usize>) -> String {
+    let Some(tail) = tail else {
+        return snapshot;
+    };
+    let Ok(mut v) = serde_json::from_str::<serde_json::Value>(&snapshot) else {
+        return snapshot;
+    };
+    if let Some(list) = v.get_mut("messages").and_then(|m| m.as_array_mut()) {
+        let cut = list.len().saturating_sub(tail);
+        list.drain(..cut);
+    }
+    v.to_string()
+}
+
 fn clip_activity(s: &str) -> String {
     let one_line = s.split_whitespace().collect::<Vec<_>>().join(" ");
     if one_line.chars().count() > ACTIVITY_MAX {

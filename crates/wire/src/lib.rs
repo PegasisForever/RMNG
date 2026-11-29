@@ -11,6 +11,8 @@
 //! - [`mcp`] — desktop-tool DTOs + the `/api/hosts/:id/mcp` proxy request.
 //! - [`exec`] — the `rmng exec` request/result (`/api/hosts/:id/exec`).
 //! - [`ledger`] — the distilled transcript record and the two `/api/ledger/*` answers.
+//! - [`session`]: a clone's live agent sessions and their records (`/api/hosts/:id/sessions*`).
+//! - [`watch`]: the watch summary and its attention event (`/api/watch*`).
 //!
 //! Control-plane + config types derive `ts-rs::TS` and export TypeScript bindings
 //! (see the `export_bindings_*` tests ts-rs generates). Transport types
@@ -25,7 +27,9 @@ pub mod exec;
 pub mod holder;
 pub mod ledger;
 pub mod mcp;
+pub mod session;
 pub mod socket;
+pub mod watch;
 
 pub use config::{
     AppConfig, AppConfigRedacted, AssistantConfig, BUILDKIT_CACHE_GB,
