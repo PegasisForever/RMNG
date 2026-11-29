@@ -1,0 +1,11 @@
+local.properties
+build/
+.gradle/
+.kotlin/
+.idea/
+*.iml
+captures/
+
+# The repository root ignores every data/ directory (local test state). These are source.
+!/wear/src/main/kotlin/dev/rmng/watch/wear/data/
+!/wear/src/test/kotlin/dev/rmng/watch/wear/data/

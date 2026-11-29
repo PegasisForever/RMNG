@@ -1,0 +1,13 @@
+{
+  "busy": true,
+  "activity": "⚙ bash: rmng desktop c1 screenshot",
+  "messages": [
+    { "id": "a1", "role": "user", "text": "[From RMNG] What is the clone doing?", "ts": 1795931800117 },
+    { "id": "a2", "role": "assistant", "text": "It is running the auth tests. Two of five passed so far.", "ts": 1795931819117 },
+    { "id": "a3", "role": "assistant", "text": "⚠ The assistant restarted.", "ts": 1795931820000 },
+    { "id": "pending-1", "role": "user", "text": "tell it to commit when green", "ts": 1795931900000 }
+  ],
+  "scheduled": [
+    { "id": "1a2b3c4d", "text": "check the deploy", "at": 1795935600000, "createdAt": 1795932000000 }
+  ]
+}

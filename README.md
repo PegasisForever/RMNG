@@ -73,6 +73,12 @@ RMNG builds Hyperhost, an unreleased cloud provider infrastructure product. One 
 - Computer use MCP inside each clone
 - Per-clone assistant chat in the web UI, backed by an outside pi-web server that drives the clone through `rmng`
 - Passive per-clone new-token accounting and server-owned activity lifecycle
+- Direct session access: `rmng session` and the web app's Sessions view (Assistant | Sessions) list every Claude Code, Codex and Cursor session in a clone, follow its transcript live, and send text or tmux keys straight into it, without the host agent ([CLI](docs/CLI.md#rmng-session-ls-clone), [API](docs/API.md#agent-sessions))
+
+**Watch**
+
+- Wear OS app for a Pixel Watch: the clones that need you, each clone's agent sessions live, replies by voice, number keys for prompts, read aloud, the host agent chat, a screenshot, account usage, a tile and a complication
+- Android phone companion that relays the watch to the server and posts a notification with Reply when a clone stops working. Build, install and limits: [docs/WATCH.md](docs/WATCH.md)
 
 **Accounts & integrations**
 

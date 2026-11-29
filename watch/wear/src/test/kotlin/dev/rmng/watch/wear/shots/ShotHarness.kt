@@ -1,0 +1,118 @@
+package dev.rmng.watch.wear.shots
+
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.snapshots.Snapshot
+import androidx.compose.ui.test.junit4.ComposeContentTestRule
+import androidx.compose.ui.test.onRoot
+import androidx.wear.compose.material3.AppScaffold
+import androidx.wear.compose.material3.TimeSource
+import com.github.takahirom.roborazzi.RoborazziOptions
+import com.github.takahirom.roborazzi.captureRoboImage
+import dev.rmng.watch.shared.AccountRow
+import dev.rmng.watch.shared.CloneRow
+import dev.rmng.watch.shared.CloneState
+import dev.rmng.watch.shared.HostAgentState
+import dev.rmng.watch.shared.Provider
+import dev.rmng.watch.shared.SessionCounts
+import dev.rmng.watch.shared.WatchSummary
+import dev.rmng.watch.wear.ui.LocalTimeSource
+import dev.rmng.watch.wear.ui.RmngTimeText
+import dev.rmng.watch.wear.ui.theme.RmngTheme
+
+/** Robolectric qualifiers for the two round screens: 454 px (45 mm) and 408 px (41 mm). */
+object Screens {
+    const val LARGE = "w227dp-h227dp-small-notlong-round-watch-xhdpi-keyshidden-nonav"
+    const val SMALL = "w192dp-h192dp-small-notlong-round-watch-340dpi-keyshidden-nonav"
+}
+
+/** Where the PNGs go. Gradle runs the tests from the module directory. */
+const val SHOT_DIR = "build/outputs/roborazzi"
+
+private object FixedTime : TimeSource {
+    @Composable override fun currentTime(): String = "10:09"
+}
+
+/** The app's theme and scaffold with the time fixed at 10:09. */
+@Composable
+fun Watch(content: @Composable () -> Unit) {
+    RmngTheme {
+        CompositionLocalProvider(LocalTimeSource provides FixedTime) {
+            AppScaffold(timeText = { RmngTimeText() }) { content() }
+        }
+    }
+}
+
+private val roundCrop = RoborazziOptions(recordOptions = RoborazziOptions.RecordOptions(applyDeviceCrop = true))
+
+/** Captures the screen as `<name>.png`, cropped to the round display. */
+fun ComposeContentTestRule.shot(name: String) {
+    onRoot().captureRoboImage("$SHOT_DIR/$name.png", roborazziOptions = roundCrop)
+}
+
+/**
+ * Captures `<prefix>-<t>ms.png` at each time in [atMs], measured from now. The main clock must
+ * not auto advance, so each frame is exactly the time asked for.
+ *
+ * State the test just wrote is applied first, as the app's main thread does at once: a screen
+ * with nothing moving runs no frame loop, and would otherwise see the write a frame late.
+ */
+fun ComposeContentTestRule.frames(prefix: String, vararg atMs: Long) {
+    Snapshot.sendApplyNotifications()
+    var t = 0L
+    for (ms in atMs) {
+        if (ms > t) mainClock.advanceTimeBy(ms - t)
+        t = ms
+        shot("$prefix-${ms}ms")
+    }
+}
+
+/** The fleet of the Main.dc.html mockup: 2 need you, 4 working, 2 idle, 1 offline. */
+object ShotData {
+    fun clone(
+        id: String,
+        title: String,
+        state: CloneState,
+        unread: Boolean = false,
+        ticket: String? = null,
+        activity: String? = null,
+        sessions: SessionCounts? = null,
+        muted: Boolean = false,
+    ) = CloneRow(
+        id = id,
+        title = title,
+        state = state,
+        unread = unread,
+        muted = muted,
+        ticket = ticket,
+        host = HostAgentState(busy = activity != null, activity = activity),
+        sessions = sessions,
+    )
+
+    val clones = listOf(
+        clone("we-142", "Fix login redirect", CloneState.IDLE, unread = true, ticket = "WE-142", sessions = SessionCounts(waiting = 1)),
+        clone("we-155", "Usage reset banner", CloneState.IDLE, unread = true, ticket = "WE-155"),
+        clone("we-160", "Ledger tail for workflows", CloneState.WORKING, activity = "⚙ cargo test -p ledger"),
+        clone("we-161", "Watch summary route", CloneState.WORKING, ticket = "WE-161", activity = "⚙ Edit web.rs"),
+        clone("we-163", "Session transcript view", CloneState.WORKING, sessions = SessionCounts(busy = 2)),
+        clone("we-170", "Codex usage resets", CloneState.WORKING, ticket = "WE-170", sessions = SessionCounts(busy = 1)),
+        clone("we-120", "Pixel Watch client", CloneState.IDLE, ticket = "WE-120", sessions = SessionCounts(idle = 1)),
+        clone("we-118", "Tile previews", CloneState.UNKNOWN),
+        clone("we-101", "Old desk theme", CloneState.OFFLINE),
+    )
+
+    val accounts = listOf(
+        AccountRow("a1", Provider.CLAUDE, "work", d7 = 74.0, d7ResetsAt = "2026-12-04T09:00:00Z", fable = 31.0, resets = 1),
+        AccountRow("a2", Provider.CLAUDE, "personal", d7 = 93.0, d7ResetsAt = "2026-12-01T18:00:00Z", fable = 60.0),
+        AccountRow("a3", Provider.CLAUDE, "team", d7 = 41.0, d7ResetsAt = "2026-12-05T12:00:00Z"),
+        AccountRow("a4", Provider.CODEX, "codex", d7 = 12.0, h5 = 30.0, d7ResetsAt = "2026-12-02T00:00:00Z"),
+    )
+
+    val fleet = WatchSummary(attention = listOf("we-142", "we-155"), clones = clones, accounts = accounts)
+
+    /** we-161 stops working and wants the operator: 3 need you, and it moves up. */
+    val fleetAlert = fleet.copy(
+        attention = listOf("we-161", "we-142", "we-155"),
+        clones = clones.map { if (it.id == "we-161") it.copy(state = CloneState.IDLE, unread = true, host = HostAgentState()) else it },
+    )
+}
