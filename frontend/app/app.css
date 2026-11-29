@@ -1,6 +1,8 @@
 @import "tailwindcss";
 /* The glass (`desk/GLASS.md`) */
 @import "./desk/glass.css";
+/* The motion of the Sessions pane and the assistant's switch (`lib/motion.ts`) */
+@import "./motion.css";
 
 /* `dark:*` applies when the OS is in dark mode (the app is auto/device-driven, no
    toggle) OR when a `.dark` ancestor is present. The media query keeps the real app

@@ -193,6 +193,22 @@ Each color has its light value and its `dark:` value.
 - A dialog: fades in as it shrinks into place, 200 ms (`~/components/ModalShell.tsx`). No
   animated blur: the browser blurs the glass again on each frame, and it stutters.
 - A tooltip: comes after 300 ms of the mouse at rest, fades in.
+- A list that reorders (the agent sessions): the rows glide to their new places, 220 ms, ease
+  out. A row that rises is lifted over the ones it passes: a nearly solid fill and a shadow, no
+  blur, as a card being dragged is lifted.
+- A switch between two panes (Assistant | Sessions): its lit piece and the two panes slide
+  together, side by side, on one spring.
+- What arrives in a live thread comes up 8 px and in, 180 ms, and the thread glides up to make
+  room: each item from where it was on the screen to where it is, so one that stays put does not
+  move. A message the operator sends lifts out of the field and lands in its place.
+- A fade never puts an opacity under 1 on an element that holds glass: that makes it a backdrop
+  root, and the glass in it looks clear for the whole fade and turns frosted at its end. The
+  glass and the pieces beside it fade on their own (`fadeTargets` in `~/lib/motion.ts`).
+- An endless loop (a sweep, a breath, a spinner) runs on the page's clock (`syncLoops`): two of
+  one kind are in step, and one whose element React moved does not start over.
+- The tokens (durations, springs, the stagger) are in `~/lib/motion.ts`, the keyframes in
+  `~/motion.css`, the moving parts in `~/components/Motion.tsx`. Under `prefers-reduced-motion`
+  nothing moves across the screen: short fades only.
 
 ## Rules for the code
 

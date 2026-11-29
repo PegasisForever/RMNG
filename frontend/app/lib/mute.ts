@@ -1,12 +1,14 @@
 // Which clones are silenced, and what silencing one means for the clones under it.
 //
 // Muting is a notification filter and nothing else. A muted clone runs, reports, and flags
-// itself unread exactly as it did before; the only thing that changes is that the browser stops
-// raising a notification (the system's, or the alert in the page) when it stops working.
+// itself unread exactly as it did before. What changes is that the browser stops raising a
+// notification (the system's, or the alert in the page) when it stops working, and the server's
+// watch summary leaves it out of the attention list the watch and phone alert on.
 //
 // A parent's mute covers its sub clones. That rule is applied here rather than written into the
 // stored set, so unmuting a parent restores its children with no second write and no way for the
-// two to disagree.
+// two to disagree. crates/control-server/src/watch.rs applies the same rule for the watch, so a
+// change to it belongs in both places.
 
 import type { Clone } from "~/lib/types";
 
