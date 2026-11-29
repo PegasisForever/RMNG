@@ -120,14 +120,71 @@ fn run(args: &[&str]) -> Result<String> {
     Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
 }
 
-/// `zfs create -o mountpoint=<HOMES_DIR>/<clone-id> <parent>/<clone-id>`.
-/// The pinned mountpoint keeps the dataset visible under the homes bind mount
-/// (children would otherwise auto-mount at the pool path, e.g. `/rpool/...`).
+/// `canmount=noauto` on every home: only this server mounts a home, never the host.
+///
+/// The `mountpoint` a home carries (`<HOMES_DIR>/<id>`) is a CT path. With the default
+/// `canmount=on`, the host's own `zfs mount -a` at boot (`zfs-mount.service`) mounts
+/// every home on the HOST at that path, and every namespace the host starts after
+/// that (each CT's `lxc-start`, udevd, logind, chronyd, ...) gets a copy. The server
+/// in the CT cannot reach those namespaces, so deleting such a clone fails with
+/// `dataset is busy` for good: on 2026-11-23 the host held 42 homes that way, from
+/// before its 2026-10-26 reboot. With `noauto` the host leaves them alone, and
+/// [`ensure_mounted`] still mounts them in the CT (it already must: nothing in the CT
+/// runs `zfs mount -a`).
+const CANMOUNT: &str = "canmount=noauto";
+
+/// `zfs create -o mountpoint=<HOMES_DIR>/<clone-id> -o canmount=noauto
+/// <parent>/<clone-id>`, then mount it. The pinned mountpoint keeps the dataset visible
+/// under the homes bind mount (children would otherwise auto-mount at the pool path,
+/// e.g. `/rpool/...`); for `noauto`, see [`CANMOUNT`].
 pub(crate) fn create(parent: &str, clone_id: &str) -> Result<()> {
     let ds = dataset_name(parent, clone_id);
     check_dataset(parent, &ds)?;
     let mp = format!("mountpoint={}", dataset_dir(clone_id));
-    run(&["create", "-o", &mp, &ds])?;
+    run(&["create", "-o", &mp, "-o", CANMOUNT, &ds])?;
+    ensure_mounted(&ds)
+}
+
+/// Set `canmount=noauto` on every home under `parent` that still has `on` (homes
+/// made by older builds). Never touches `parent` itself: the host mounts that one and
+/// binds it into the CT. Setting it does not unmount a home. Returns how many changed.
+pub(crate) fn pin_noauto(parent: &str) -> Result<usize> {
+    let out = run(&[
+        "list",
+        "-H",
+        "-d",
+        "1",
+        "-t",
+        "filesystem",
+        "-o",
+        "name,canmount",
+        parent,
+    ])?;
+    let mut n = 0;
+    for name in homes_to_pin(parent, &out) {
+        run(&["set", CANMOUNT, name])?;
+        n += 1;
+    }
+    Ok(n)
+}
+
+/// The homes in a `name,canmount` listing that still auto-mount.
+fn homes_to_pin<'a>(parent: &str, out: &'a str) -> Vec<&'a str> {
+    out.lines()
+        .filter_map(|l| l.split_once('\t'))
+        .filter(|(name, can)| can.trim() == "on" && check_dataset(parent, name).is_ok())
+        .map(|(name, _)| name)
+        .collect()
+}
+
+/// `zfs promote <parent>/<clone-id>`: the snapshots its origin dataset holds, up to and
+/// including its origin, move onto it, and the old origin dataset becomes a clone of it.
+/// Nothing is copied or destroyed; the orphan sweep uses it to free a deleted fork
+/// parent that a live fork still reads from ([`crate::home_gc`]).
+pub(crate) fn promote(parent: &str, clone_id: &str) -> Result<()> {
+    let ds = dataset_name(parent, clone_id);
+    check_dataset(parent, &ds)?;
+    run(&["promote", &ds])?;
     Ok(())
 }
 
@@ -153,14 +210,15 @@ pub(crate) fn snapshot(parent: &str, clone_id: &str, snap: &str) -> Result<Strin
     Ok(full)
 }
 
-/// `zfs clone -o mountpoint=<HOMES_DIR>/<new-id> <snapshot> <parent>/<new-id>`.
-/// Returns the new dataset name.
+/// `zfs clone -o mountpoint=<HOMES_DIR>/<new-id> -o canmount=noauto <snapshot>
+/// <parent>/<new-id>`, then mount it ([`CANMOUNT`]). Returns the new dataset name.
 pub(crate) fn clone_dataset(parent: &str, snapshot: &str, new_id: &str) -> Result<String> {
     check_snapshot(parent, snapshot)?;
     let dst = dataset_name(parent, new_id);
     check_dataset(parent, &dst)?;
     let mp = format!("mountpoint={}", dataset_dir(new_id));
-    run(&["clone", "-o", &mp, snapshot, &dst])?;
+    run(&["clone", "-o", &mp, "-o", CANMOUNT, snapshot, &dst])?;
+    ensure_mounted(&dst)?;
     Ok(dst)
 }
 
@@ -245,6 +303,8 @@ pub(crate) struct HomeSnapshot {
     pub name: String,
     /// Whether any dataset was cloned from it.
     pub has_clones: bool,
+    /// When it was taken, as a pool transaction number: a later snapshot has a larger one.
+    pub createtxg: u64,
 }
 
 /// Every dataset directly under `parent` (`zfs list -d 1`). Read-only.
@@ -276,7 +336,7 @@ pub(crate) fn list_snapshots(parent: &str) -> Result<Vec<HomeSnapshot>> {
         "-t",
         "snapshot",
         "-o",
-        "name,clones",
+        "name,clones,createtxg",
         parent,
     ])?;
     Ok(parse_snapshots(parent, &out))
@@ -305,10 +365,12 @@ fn parse_snapshots(parent: &str, out: &str) -> Vec<HomeSnapshot> {
             let mut f = l.split('\t');
             let name = f.next()?;
             let clones = f.next().unwrap_or("").trim();
+            let createtxg = f.next().and_then(|t| t.trim().parse().ok()).unwrap_or(0);
             check_snapshot(parent, name).ok()?;
             Some(HomeSnapshot {
                 name: name.to_string(),
                 has_clones: !clones.is_empty() && clones != "-",
+                createtxg,
             })
         })
         .collect()
@@ -346,14 +408,25 @@ mod tests {
 
     #[test]
     fn snapshot_listing_reads_clones() {
-        let out = "rpool/rmng-homes-101/a@fork-b-1\trpool/rmng-homes-101/b\n\
-                   rpool/rmng-homes-101/a@fork-c-2\t\n\
-                   rpool/rmng-homes-101/a@fork-d-3\t-\n";
+        let out = "rpool/rmng-homes-101/a@fork-b-1\trpool/rmng-homes-101/b\t70\n\
+                   rpool/rmng-homes-101/a@fork-c-2\t\t80\n\
+                   rpool/rmng-homes-101/a@fork-d-3\t-\t90\n";
         let got = parse_snapshots(P, out);
         assert_eq!(got.len(), 3);
         assert!(got[0].has_clones);
         assert!(!got[1].has_clones);
         assert!(!got[2].has_clones);
+        assert_eq!(got[0].createtxg, 70);
+        assert_eq!(got[2].createtxg, 90);
+    }
+
+    #[test]
+    fn only_homes_that_still_auto_mount_are_pinned_and_never_the_parent() {
+        let out = "rpool/rmng-homes-101\ton\n\
+                   rpool/rmng-homes-101/a\ton\n\
+                   rpool/rmng-homes-101/b\tnoauto\n\
+                   rpool/data/subvol-204-disk-0\ton\n";
+        assert_eq!(homes_to_pin(P, out), vec!["rpool/rmng-homes-101/a"]);
     }
 
     #[test]

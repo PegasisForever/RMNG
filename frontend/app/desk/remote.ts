@@ -216,7 +216,11 @@ export function useRemote({
   pageRef.current = page;
   const keys = useRef<Keys | null>(null);
   useEffect(() => {
-    const k = attachKeys({ chord: () => pageRef.current.chord(), escape: () => pageRef.current.escape() });
+    const k = attachKeys({
+      chord: () => pageRef.current.chord(),
+      escape: () => pageRef.current.escape(),
+      superTap: () => pageRef.current.superTap?.() ?? false,
+    });
     keys.current = k;
     return () => {
       keys.current = null;

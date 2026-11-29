@@ -8,7 +8,7 @@
 import { Check, ChevronDown } from "lucide-react";
 import { useEffect, useId, useRef, useState } from "react";
 
-import { AnchoredList, LIST, LIST_ROW } from "~/components/AnchoredList";
+import { AnchoredList, LIST, LIST_ROW, pickOn } from "~/components/AnchoredList";
 import { TEXT_3 } from "~/desk/control/ui";
 import { useModalEscape } from "~/lib/useModalEscape";
 
@@ -176,12 +176,8 @@ function DropdownMenu({
             role="option"
             aria-selected={row.value === value}
             aria-disabled={row.disabled || undefined}
-            onPointerDown={(e) => {
-              // The document listener above closes on any pointerdown outside; this one
-              // is inside, and the default would move focus off the list before picking.
-              e.preventDefault();
-              if (!row.disabled) onPick(row.value);
-            }}
+            // The document listener above closes on any pointerdown outside; this one is inside
+            {...pickOn(() => !row.disabled && onPick(row.value))}
             onPointerEnter={() => {
               const p = pickable.indexOf(row);
               if (p !== -1) setActive(p);

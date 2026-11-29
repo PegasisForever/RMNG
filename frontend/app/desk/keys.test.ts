@@ -22,7 +22,7 @@ afterEach(() => {
 
 /** The keys on `os`, with a fake fullscreen. `sent`: what reached a clone, as "code down" /
  *  "code up" (with the clone's name when it is not "clone"); `did`: everything else, in order. */
-function setup(o: { os?: Os; fullscreen?: boolean; escape?: boolean } = {}) {
+function setup(o: { os?: Os; fullscreen?: boolean; escape?: boolean; superTap?: boolean } = {}) {
   const sent: string[] = [];
   const did: string[] = [];
   let full = o.fullscreen ?? false;
@@ -43,6 +43,10 @@ function setup(o: { os?: Os; fullscreen?: boolean; escape?: boolean } = {}) {
   const keys = attachKeys(
     {
       chord: () => did.push("chord"),
+      superTap: () => {
+        did.push("super tap");
+        return o.superTap ?? false;
+      },
       escape: () => {
         did.push("escape");
         return o.escape ?? true;
@@ -115,6 +119,68 @@ describe("who has the keys", () => {
     key("keydown", "Escape");
     expect(sent).toEqual(["1 down"]);
     expect(did).not.toContain("escape");
+  });
+});
+
+describe("the Super key alone", () => {
+  test("pressed and let go alone: a Super tap for the page, nothing for the clone", () => {
+    const { sent, did, key } = setup();
+    key("keydown", "MetaLeft", { metaKey: true });
+    key("keyup", "MetaLeft");
+    expect(did).toEqual(["super tap"]);
+    expect(sent).toEqual([]);
+  });
+
+  test("with another key, the chord or a click between: no tap", () => {
+    const { did, key } = setup();
+    key("keydown", "MetaLeft", { metaKey: true });
+    key("keydown", "KeyA", { metaKey: true });
+    key("keyup", "KeyA", { metaKey: true });
+    key("keyup", "MetaLeft");
+    key("keydown", "MetaLeft", { metaKey: true });
+    key("keydown", "Space", { metaKey: true });
+    key("keyup", "MetaLeft");
+    key("keydown", "MetaLeft", { metaKey: true });
+    window.dispatchEvent(new MouseEvent("mousedown", { metaKey: true }));
+    key("keyup", "MetaLeft");
+    expect(did).toEqual(["chord"]);
+  });
+
+  test("a dialog or a menu open: no tap", () => {
+    const { did, key } = setup();
+    const menu = document.createElement("div");
+    menu.setAttribute("role", "menu");
+    document.body.append(menu);
+    key("keydown", "MetaLeft", { metaKey: true });
+    key("keyup", "MetaLeft");
+    expect(did).toEqual([]);
+  });
+
+  test("on a Mac it is Control, the clone's Super", () => {
+    const { did, key } = setup({ os: "mac" });
+    key("keydown", "MetaLeft", { metaKey: true });
+    key("keyup", "MetaLeft");
+    key("keydown", "ControlLeft", { ctrlKey: true });
+    key("keyup", "ControlLeft");
+    expect(did).toEqual(["super tap"]);
+  });
+
+  test("while the clone has the keys: a tap the page takes does not reach the clone", () => {
+    const { sent, did, keys, clone, key } = setup({ superTap: true });
+    keys.give(clone());
+    key("keydown", "MetaLeft", { metaKey: true });
+    key("keyup", "MetaLeft");
+    expect(did).toContain("super tap");
+    expect(sent).toEqual([]);
+  });
+
+  test("while the clone has the keys: a tap the page does not take is the clone's", () => {
+    const { sent, did, keys, clone, key } = setup();
+    keys.give(clone());
+    key("keydown", "MetaLeft", { metaKey: true });
+    key("keyup", "MetaLeft");
+    expect(did).toContain("super tap");
+    expect(sent).toEqual(["125 down", "125 up"]);
   });
 });
 

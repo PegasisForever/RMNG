@@ -147,3 +147,27 @@ export const Interactive: Story = {
     );
   },
 };
+
+/** More Claude accounts than the open list shows at once: the list scrolls (on a phone, with a
+ *  finger, which picks nothing until the finger lifts without having moved). */
+export const ManyAccounts: Story = {
+  args: (() => {
+    const lists = makeAccountLists();
+    const base = lists.accounts[0];
+    const accounts = Array.from({ length: 14 }, (_, i) => ({ ...base, email: `account${i + 1}@example.com` }));
+    return { ...lists, accounts, claudeValue: "account1@example.com" };
+  })(),
+  render: function Render(args) {
+    const [claudeValue, setClaudeValue] = useState(args.claudeValue);
+    return (
+      <ChangeAccountModalView
+        {...args}
+        claudeValue={claudeValue}
+        onClaudeValueChange={(next) => {
+          setClaudeValue(next);
+          args.onClaudeValueChange(next);
+        }}
+      />
+    );
+  },
+};

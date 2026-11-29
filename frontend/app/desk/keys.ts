@@ -28,6 +28,9 @@ const PASTE_READ_WAIT_MS = 1000;
 const LETTER = /^Key[A-Z]$/;
 /** What has its own Escape: a dialog, a menu, an open list. */
 const POPUPS = "[data-modal], [role=dialog], [role=menu], [role=listbox]";
+/** The clone's Super keys (evdev): on a Mac, Control's (`~/viewer/keycodes.ts`). */
+const KEY_LEFTMETA = 125;
+const KEY_RIGHTMETA = 126;
 
 // The chord
 
@@ -218,6 +221,12 @@ export interface PageKeys {
   /** Escape that nothing in the page took, with no dialog or menu open (each has its own
    *  Escape). True: it did something, and the key goes no further. */
   escape(): boolean;
+  /** The key that is the clone's Super (on a Mac, Control) was pressed and let go alone, with
+   *  no other key or click between, and no dialog or menu open: while the page has the keys, or
+   *  while the clone has them and
+   *  the press was held back (off a Mac, `chordHolds`). True: the page took it, and the clone
+   *  gets no tap. */
+  superTap?(): boolean;
 }
 
 /** Where the keys go while the clone has them. */
@@ -267,6 +276,8 @@ export function attachKeys(page: PageKeys, env: { os?: Os; fullscreen?: Fullscre
   const mods = new Map<number, ModFlag>();
   /** The chord's modifier's press, held back while the chord may follow (`chordHolds`). */
   let heldMod: number | null = null;
+  /** The page has the keys and the clone's Super key is down alone: its release is a `superTap`. */
+  let superAlone = false;
   /** A paste chord's key press, held until the paste event it fires has made its offer, or
    *  (`read`) until the page's read of the clipboard has. */
   let heldPaste: { keycode: number; tap: boolean; read: boolean; timer: ReturnType<typeof setTimeout> } | null = null;
@@ -289,6 +300,7 @@ export function attachKeys(page: PageKeys, env: { os?: Os; fullscreen?: Fullscre
     if (heldPaste) clearTimeout(heldPaste.timer);
     heldPaste = null;
     heldMod = null;
+    superAlone = false;
     pasteSink.blur();
     for (const k of keys) send(k, false);
     keys.clear();
@@ -317,7 +329,10 @@ export function attachKeys(page: PageKeys, env: { os?: Os; fullscreen?: Fullscre
     heldMod = null;
   }
 
+  const superKey = (code: string) => evdevFor(code, isMac) === KEY_LEFTMETA || evdevFor(code, isMac) === KEY_RIGHTMETA;
+
   function onKeyDown(e: KeyboardEvent) {
+    if (!e.repeat) superAlone = !clone && superKey(e.code);
     if (isControlPanelChord(e, os)) {
       e.preventDefault();
       if (e.repeat) return;
@@ -434,6 +449,12 @@ export function attachKeys(page: PageKeys, env: { os?: Os; fullscreen?: Fullscre
   };
 
   function onKeyUp(e: KeyboardEvent) {
+    if (superAlone && !clone && superKey(e.code)) {
+      superAlone = false;
+      if (!document.querySelector(POPUPS)) page.superTap?.();
+      return;
+    }
+    superAlone = false;
     const c = clone;
     if (!c || forTerminal(e) || !c.mouse.desktop()) return;
     if (e.code === "CapsLock") return capsSync(c, e);
@@ -441,8 +462,9 @@ export function attachKeys(page: PageKeys, env: { os?: Os; fullscreen?: Fullscre
     if (k === undefined) return;
     e.preventDefault();
     if (heldMod === k) {
-      // The modifier alone: its tap goes to the clone now
+      // The modifier alone: its tap goes to the clone now, unless the page takes it
       heldMod = null;
+      if (superKey(e.code) && page.superTap?.()) return;
       send(k, true);
       send(k, false);
       return;
@@ -476,6 +498,7 @@ export function attachKeys(page: PageKeys, env: { os?: Os; fullscreen?: Fullscre
   // The mouse's events say which modifiers are down, and a click ends a held chord modifier.
   // Capture phase: before the mouse's own handlers send the move or the button.
   const onMouse = (e: MouseEvent) => {
+    if (e.type !== "pointermove") superAlone = false;
     if (!clone) return;
     syncMods(e);
     if (e.type !== "pointermove") flushMod();

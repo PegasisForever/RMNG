@@ -144,11 +144,18 @@ marks one.
   timer) destroys, leaf-first, every dataset under the homes parent that has no state
   row, no container and no running operation, carries the pinned `/srv/rmng-homes/<id>`
   mountpoint and has no fork clones left. So a fork parent
-  goes as soon as its last fork does. It also drops `fork-*` snapshots that nothing
+  goes as soon as its last fork does. A deleted parent whose fork is still live does
+  not wait for it: the sweep `zfs promote`s the fork made from the parent's newest
+  snapshot (the parent's snapshots move onto it), and the next round destroys the
+  parent. It also drops `fork-*` snapshots that nothing
   was cloned from. On `dataset is busy` the destroy detaches the home's mount copies
   in every other mount namespace with a raw `umount2(MNT_DETACH)` and retries. The
   sweep does not run while `state.json` fails to parse. The homes parent must belong
   to one server only.
+- Homes are `canmount=noauto` (set on create/clone, and on older homes at boot). With
+  `on`, the Proxmox host's own `zfs mount -a` at boot mounted every home on the HOST,
+  where the server cannot unmount it, so a later delete stayed `dataset is busy`. The
+  server mounts each home itself (`CloneHome::ensure_mounted`).
 
 ### 3.5 Env and presets
 

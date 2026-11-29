@@ -12,7 +12,7 @@ import { Check, ChevronDown } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 
 import { PRIORITY_LABEL, PriorityIcon } from "~/components/TicketCard";
-import { AnchoredList, LIST, LIST_ROW } from "~/components/AnchoredList";
+import { AnchoredList, LIST, LIST_ROW, pickOn } from "~/components/AnchoredList";
 import { TEXT_3 } from "~/desk/control/ui";
 import { useModalEscape } from "~/lib/useModalEscape";
 
@@ -148,12 +148,8 @@ function PriorityMenu({
           id={`priority-option-${level}`}
           role="option"
           aria-selected={level === value}
-          onPointerDown={(e) => {
-            // The document listener above closes on any pointerdown outside; this one is
-            // inside, and the default would move focus off the list before the click lands.
-            e.preventDefault();
-            onPick(level);
-          }}
+          // The document listener above closes on any pointerdown outside; this one is inside
+          {...pickOn(() => onPick(level))}
           onPointerEnter={() => setActive(i)}
           className={`${LIST_ROW.base} ${i === active ? LIST_ROW.on : ""} ${
             level === value ? LIST_ROW.chosen : LIST_ROW.idle

@@ -1628,10 +1628,16 @@ pub(crate) struct SwapRequest {
     /// Account email (a pin — any imported account, even outside the clone's pool),
     /// `auto` (rotate in scope), or legacy `group:<name>` (rebinds the pool).
     pub account: String,
-    /// Clone-level pool binding: `Some(name)` binds, `Some("")` unbinds, absent keeps.
-    /// A `group:<name>` account implies the bind.
-    #[serde(default)]
+    /// Clone-level pool binding: `Some(name)` binds, `Some("")` or `null` unbinds, absent
+    /// keeps. A `group:<name>` account implies the bind.
+    #[serde(default, deserialize_with = "present")]
     pub group: Option<Option<String>>,
+}
+
+/// A field that is present, `null` included, as `Some`: serde alone reads a `null` as absent,
+/// so "any group" (`null`) in the Change account dialog kept the clone's pool.
+fn present<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<Option<String>>, D::Error> {
+    serde::Deserialize::deserialize(d).map(Some)
 }
 
 /// Why a swap did not happen. The two carry different blame, which is the whole reason they
@@ -1717,6 +1723,18 @@ pub(crate) async fn swap_side<P: PoolProvider>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_swap_with_a_null_group_unbinds_and_one_without_keeps() {
+        let req: SwapRequest =
+            serde_json::from_str(r#"{"host":"h","account":"auto","group":null}"#).unwrap();
+        assert_eq!(req.group, Some(None));
+        let req: SwapRequest = serde_json::from_str(r#"{"host":"h","account":"auto"}"#).unwrap();
+        assert_eq!(req.group, None);
+        let req: SwapRequest =
+            serde_json::from_str(r#"{"host":"h","account":"auto","group":"g"}"#).unwrap();
+        assert_eq!(req.group, Some(Some("g".into())));
+    }
 
     // The rules below are provider-neutral: the pick, the stickiness, the saturated ranking
     // and the auto pool read the same for both sides. They used to be asserted twice, once
