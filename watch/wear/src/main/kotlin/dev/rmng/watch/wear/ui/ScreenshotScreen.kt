@@ -1,10 +1,13 @@
 package dev.rmng.watch.wear.ui
 
 import android.graphics.BitmapFactory
+import android.os.Build
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -13,6 +16,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
@@ -23,13 +27,19 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.wear.compose.material3.ButtonDefaults
 import androidx.wear.compose.material3.CompactButton
 import androidx.wear.compose.material3.IconButtonDefaults
-import dev.rmng.watch.wear.ui.motion.Haptic
+import dev.rmng.watch.wear.ui.motion.collectAsHeldState
+import dev.rmng.watch.wear.io.Haptic
 import dev.rmng.watch.wear.ui.motion.LocalHaptics
 import dev.rmng.watch.wear.ui.motion.LocalMotion
 import dev.rmng.watch.wear.ui.motion.Motion
 import dev.rmng.watch.wear.ui.motion.MorphingLoader
 import dev.rmng.watch.wear.ui.motion.PressHaptic
 import dev.rmng.watch.wear.ui.motion.KeepTicking
+import dev.rmng.watch.wear.ui.motion.LocalAmbient
+import dev.rmng.watch.wear.ui.motion.ambientFill
+import dev.rmng.watch.wear.ui.motion.border
+import dev.rmng.watch.wear.ui.motion.colors
+import dev.rmng.watch.wear.ui.motion.hiddenInAmbient
 import dev.rmng.watch.wear.ui.motion.currentLiveClock
 import dev.rmng.watch.wear.ui.theme.RmngColors
 import dev.rmng.watch.wear.ui.theme.RmngType
@@ -67,7 +77,6 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.ViewModel
-import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewModelScope
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.wear.compose.material3.FilledTonalIconButton
@@ -77,6 +86,8 @@ import androidx.wear.compose.material3.Text
 import dev.rmng.watch.shared.ReplyTooLargeException
 import dev.rmng.watch.shared.RmngHttpException
 import dev.rmng.watch.wear.AppGraph
+import dev.rmng.watch.wear.core.Detent
+import dev.rmng.watch.wear.core.ZoomDetents
 import dev.rmng.watch.wear.core.ZoomPan
 import dev.rmng.watch.wear.graph
 import dev.rmng.watch.wear.net.LinkStatus
@@ -131,26 +142,35 @@ class ScreenshotViewModel(private val graph: AppGraph, private val id: String) :
 fun ScreenshotScreen(id: String) {
     val graph = LocalContext.current.graph
     val vm = viewModel(key = "shot:$id") { ScreenshotViewModel(graph, id) }
-    val ui by vm.ui.collectAsStateWithLifecycle()
+    val ui by vm.ui.collectAsHeldState()
     val screen = LocalWindowInfo.current.containerSize
-    val status by graph.connection.status.collectAsStateWithLifecycle()
+    val status by graph.connection.status.collectAsHeldState()
     // Direct Wi-Fi has room for a sharper image to zoom into. The relay keeps it at screen size.
     val factor = if (status is LinkStatus.Direct) 2 else 1
     val reqW = screen.width.coerceAtLeast(192) * factor
     val reqH = screen.height.coerceAtLeast(192) * factor
     LaunchedEffect(vm) { if (ui.image == null) vm.load(reqW, reqH) }
-    ScreenshotView(id, ui, onRefresh = { vm.load(reqW, reqH) })
+    val handoff = rememberPhoneHandoff()
+    ScreenshotView(id, ui, onRefresh = { vm.load(reqW, reqH) }, onOpenOnPhone = { handoff.open(id) })
+    HandoffDialogs(handoff)
 }
 
 /**
  * The screenshot viewer. A new image sharpens in over the old one (crossfade while the blur
  * radius runs to 0). The first load shows a shimmer. Zoom follows the crown on a spring and
- * stretches a little past its limits before it springs back. Pure: tests drive it.
+ * stretches a little past its limits before it springs back. The crown ticks at each zoom step
+ * and bumps once at a limit ([ZoomDetents]). With [onOpenOnPhone], Open on phone sits left of
+ * Refresh, the pair raised to clear the 41 mm bezel. Pure: tests drive it.
+ *
+ * In ambient the image fades out, as a lit picture would break the always-on limits, and comes
+ * back as the screen wakes.
  */
 @Composable
-fun ScreenshotView(id: String, ui: ShotUi, onRefresh: () -> Unit) {
+fun ScreenshotView(id: String, ui: ShotUi, onRefresh: () -> Unit, onOpenOnPhone: (() -> Unit)? = null) {
     val motion = LocalMotion.current
+    val ambient = LocalAmbient.current
     val haptics = LocalHaptics.current
+    val playDetent = rememberDetentPlayer()
     val scope = rememberCoroutineScope()
     var view by remember { mutableStateOf(IntSize.Zero) }
     val focus = remember { FocusRequester() }
@@ -195,6 +215,7 @@ fun ScreenshotView(id: String, ui: ShotUi, onRefresh: () -> Unit) {
         }
     }
     var crownIdle by remember { mutableIntStateOf(0) }
+    val detents = remember { ZoomDetents(GESTURE_GAP_MS) }
     LaunchedEffect(crownIdle) {
         if (crownIdle == 0) return@LaunchedEffect
         delay(CROWN_SETTLE_MS)
@@ -209,9 +230,11 @@ fun ScreenshotView(id: String, ui: ShotUi, onRefresh: () -> Unit) {
                 .background(RmngColors.Bg)
                 .onSizeChanged { view = it }
                 .onRotaryScrollEvent {
+                    val from = zp.scale
                     val raw = crownScale * ZoomPan.crownFactor(it.verticalScrollPixels)
                     crownScale = raw.coerceIn(ZoomPan.MIN_SCALE * 0.7f, ZoomPan.MAX_SCALE * 1.3f)
                     zp = zp.zoomBy(raw / zp.scale, box)
+                    detents.onCrown(from, zp.scale, raw, it.uptimeMillis)?.let { d -> playDetent(d, it.inputDeviceId) }
                     val drawn = ZoomPan.stretched(crownScale)
                     scope.launch { scale.animateTo(drawn, motion.snappy()) }
                     scope.launch { offX.animateTo(zp.offsetX, motion.snappy()) }
@@ -248,6 +271,7 @@ fun ScreenshotView(id: String, ui: ShotUi, onRefresh: () -> Unit) {
                 scaleY = scale.value
                 translationX = offX.value
                 translationY = offY.value
+                alpha = 1f - ambient.dim
             }
             if (image == null) {
                 if (ui.error == null) Shimmer(Modifier.fillMaxWidth().aspectRatio(16f / 10f).padding(horizontal = 6.dp))
@@ -295,11 +319,20 @@ fun ScreenshotView(id: String, ui: ShotUi, onRefresh: () -> Unit) {
                     modifier = Modifier
                         .align(Alignment.TopCenter)
                         .padding(top = 26.dp, start = 30.dp, end = 30.dp)
-                        .background(RmngColors.AttnDeep, RoundedCornerShape(12.dp))
+                        .ambientFill(RmngColors.AttnDeep, RoundedCornerShape(12.dp))
                         .padding(horizontal = 10.dp, vertical = 4.dp),
                 )
             }
-            if (image != null || ui.loading) RefreshButton(ui.loading, onRefresh, Modifier.align(Alignment.BottomCenter).padding(bottom = 6.dp))
+            if (image != null || ui.loading) {
+                if (onOpenOnPhone == null) {
+                    RefreshButton(ui.loading, onRefresh, Modifier.align(Alignment.BottomCenter).padding(bottom = 6.dp))
+                } else {
+                    Row(Modifier.align(Alignment.BottomCenter).padding(bottom = PAIR_BOTTOM), horizontalArrangement = Arrangement.spacedBy(PAIR_GAP)) {
+                        OpenOnPhoneButton(onOpenOnPhone)
+                        RefreshButton(ui.loading, onRefresh, Modifier)
+                    }
+                }
+            }
         }
     }
 }
@@ -308,12 +341,14 @@ fun ScreenshotView(id: String, ui: ShotUi, onRefresh: () -> Unit) {
 @Composable
 private fun Shimmer(modifier: Modifier) {
     val clock = currentLiveClock()
+    val ambient = LocalAmbient.current
     KeepTicking(clock)
     Box(
         modifier
             .clip(RoundedCornerShape(10.dp))
             .drawBehind {
-                drawRect(RmngColors.SurfaceLow)
+                // In ambient the frame goes: only the loader's outline stays.
+                drawRect(RmngColors.SurfaceLow, alpha = 1f - ambient.dim)
                 if (!clock.animating) return@drawBehind
                 val p = clock.loop(SHIMMER_MS)
                 val band = size.width * 0.5f
@@ -341,12 +376,14 @@ private fun ShotError(message: String, onRetry: () -> Unit) {
         Spacer(Modifier.height(8.dp))
         val press = remember { MutableInteractionSource() }
         PressHaptic(press, Haptic.CLICK)
+        val ambient = LocalAmbient.current
         CompactButton(
             onClick = onRetry,
             interactionSource = press,
             icon = { ButtonIcon(Icons.Refresh, null) },
             label = { Text("Retry") },
-            colors = ButtonDefaults.filledTonalButtonColors(containerColor = RmngColors.Surface),
+            colors = ambient.colors(ButtonDefaults.filledTonalButtonColors(containerColor = RmngColors.Surface)),
+            border = ambient.border(RmngColors.Surface),
         )
     }
 }
@@ -362,7 +399,7 @@ private fun RefreshButton(loading: Boolean, onClick: () -> Unit, modifier: Modif
         onClick = onClick,
         enabled = !loading,
         interactionSource = press,
-        modifier = modifier,
+        modifier = modifier.hiddenInAmbient(LocalAmbient.current),
         colors = IconButtonDefaults.filledTonalIconButtonColors(containerColor = RmngColors.Surface.copy(alpha = 0.92f), contentColor = RmngColors.OnSurface),
     ) {
         Icon(
@@ -370,6 +407,31 @@ private fun RefreshButton(loading: Boolean, onClick: () -> Unit, modifier: Modif
             contentDescription = "Refresh",
             modifier = Modifier.size(24.dp).graphicsLayer { if (loading) rotationZ = clock.loop(Motion.SWEEP_MS / 2) * 360f },
         )
+    }
+}
+
+/** Open on phone and Refresh: 8 dp apart, 10 dp over the bottom, so both clear the 41 mm bezel by 3 dp. */
+private val PAIR_GAP = 8.dp
+private val PAIR_BOTTOM = 10.dp
+
+/**
+ * Plays a zoom detent with the Haptics setting on: the system's crown item and limit haptics
+ * from API 36, as card lists play them, and a tick for a step before.
+ */
+@Composable
+private fun rememberDetentPlayer(): (Detent, Int) -> Unit {
+    val on by rememberUpdatedState(LocalCrownTicks.current)
+    val feedback by rememberUpdatedState(LocalCrownFeedback.current)
+    val haptics by rememberUpdatedState(LocalHaptics.current)
+    return remember {
+        { detent, deviceId ->
+            when {
+                !on -> Unit
+                Build.VERSION.SDK_INT < Build.VERSION_CODES.BAKLAVA -> if (detent == Detent.Step) haptics.play(Haptic.TICK)
+                detent is Detent.Limit -> feedback.limit(deviceId, detent.atStart)
+                else -> feedback.item(deviceId)
+            }
+        }
     }
 }
 

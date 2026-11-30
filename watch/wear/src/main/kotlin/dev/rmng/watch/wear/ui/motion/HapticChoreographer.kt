@@ -7,10 +7,8 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.runtime.withFrameMillis
+import dev.rmng.watch.wear.io.Haptic
 import dev.rmng.watch.wear.io.Haptics
-
-/** The haptic vocabulary of the app (DESIGN.md, haptics choreography). */
-enum class Haptic { CLICK, TICK, DOUBLE_CLICK, CONFIRM, HEAVY }
 
 /**
  * Plays haptics on the frame where the matching visual event starts, not after it. An
@@ -21,14 +19,7 @@ enum class Haptic { CLICK, TICK, DOUBLE_CLICK, CONFIRM, HEAVY }
 class HapticChoreographer(private val haptics: Haptics?) {
     /** Plays [haptic] now. For presses, which already run on an input frame. */
     fun play(haptic: Haptic) {
-        val h = haptics ?: return
-        when (haptic) {
-            Haptic.CLICK -> h.click()
-            Haptic.TICK -> h.tick()
-            Haptic.DOUBLE_CLICK -> h.doubleClick()
-            Haptic.CONFIRM -> h.confirm()
-            Haptic.HEAVY -> h.heavy()
-        }
+        haptics?.play(haptic)
     }
 
     /**

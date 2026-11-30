@@ -16,4 +16,4 @@ dependencyResolutionManagement {
 
 rootProject.name = "rmng-watch"
 
-include(":shared", ":wear", ":phone")
+include(":shared", ":wear", ":phone", ":watchface")

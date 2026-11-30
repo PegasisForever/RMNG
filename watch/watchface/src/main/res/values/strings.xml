@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="watch_face_name">RMNG fleet</string>
+
+    <!-- The face editor: the accent setting and its options. -->
+    <string name="accent_label">Accent</string>
+    <string name="accent_snow">Snow</string>
+    <string name="accent_blue">Blue</string>
+    <string name="accent_emerald">Emerald</string>
+
+    <!-- The face editor: the customizable complication slots. -->
+    <string name="slot_left">Left</string>
+    <string name="slot_right">Right</string>
+    <string name="slot_bottom">Bottom</string>
+</resources>

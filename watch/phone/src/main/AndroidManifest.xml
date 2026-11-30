@@ -69,10 +69,24 @@
             android:exported="false"
             android:foregroundServiceType="connectedDevice" />
 
-        <!-- Reply, Mark seen, Mute and Stop from the notifications, on the phone or the watch. -->
+        <!-- Reply, Mark seen, Mute, Open on watch and Stop from the notifications, on the phone
+             or the watch. -->
         <receiver
             android:name=".ActionReceiver"
             android:exported="false" />
+
+        <!-- The home screen widget "RMNG fleet". The launcher sends it APPWIDGET_UPDATE. -->
+        <receiver
+            android:name=".widget.FleetWidgetReceiver"
+            android:exported="true"
+            android:label="@string/widget_name">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/fleet_widget_info" />
+        </receiver>
 
         <receiver
             android:name=".SystemReceiver"

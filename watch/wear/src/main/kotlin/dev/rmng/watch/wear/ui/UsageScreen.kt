@@ -57,7 +57,7 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.compose.ui.util.lerp
 import androidx.wear.compose.material3.ScreenScaffold
 import androidx.wear.compose.material3.Text
 import dev.rmng.watch.shared.AccountRow
@@ -65,7 +65,12 @@ import dev.rmng.watch.shared.Provider
 import dev.rmng.watch.wear.core.UsageLevel
 import dev.rmng.watch.wear.core.UsageModel
 import dev.rmng.watch.wear.graph
-import dev.rmng.watch.wear.ui.motion.Haptic
+import dev.rmng.watch.wear.ui.motion.AMBIENT_ARC
+import dev.rmng.watch.wear.ui.motion.AMBIENT_EDGE_PX
+import dev.rmng.watch.wear.ui.motion.ambientNumeral
+import dev.rmng.watch.wear.ui.motion.LocalAmbient
+import dev.rmng.watch.wear.ui.motion.collectAsHeldState
+import dev.rmng.watch.wear.io.Haptic
 import dev.rmng.watch.wear.ui.motion.LocalHaptics
 import dev.rmng.watch.wear.ui.motion.LocalMotion
 import dev.rmng.watch.wear.ui.motion.Motion
@@ -85,7 +90,7 @@ import kotlinx.coroutines.launch
 @Composable
 fun UsageScreen() {
     val graph = LocalContext.current.graph
-    val summary by graph.fleet.summary.collectAsStateWithLifecycle()
+    val summary by graph.fleet.summary.collectAsHeldState()
     UsageView(summary?.accounts, System.currentTimeMillis())
 }
 
@@ -146,11 +151,13 @@ fun UsageView(accounts: List<AccountRow>?, now: Long, state: TransformingLazyCol
                     val others = list.indices.filter { it != selected }.take(MAX_MINIS)
                     // The list scrolls in a lens inside the inner ring.
                     val clear = radius - rings.lensInset
+                    val crown = rememberCardCrown(state)
                     TransformingLazyColumn(
                         state = state,
                         contentPadding = PaddingValues(top = titleTop, bottom = maxHeight * TITLE_TOP),
                         verticalArrangement = Arrangement.spacedBy(rings.itemGap),
-                        modifier = Modifier.fillMaxSize().lens(clear - LENS_FADE, clear),
+                        rotaryScrollableBehavior = crown.behavior,
+                        modifier = Modifier.fillMaxSize().lens(clear - LENS_FADE, clear).then(crown.modifier),
                     ) {
                         item(key = "title") {
                             // Usage.dc.html transforms only the bottom edge: the title at the top
@@ -224,7 +231,7 @@ private fun Center(a: AccountRow, now: Long, compact: Boolean) {
     Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
         Row(if (compact) Modifier.toBaseline(2.dp) else Modifier) {
             val pct = a.d7?.roundToInt() ?: 0
-            RollingNumber(pct, RmngType.NumXl, RmngColors.OnSurface, modifier = Modifier.alignByBaseline(), description = "$pct percent")
+            RollingNumber(pct, ambientNumeral(RmngType.NumXl), RmngColors.OnSurface, modifier = Modifier.alignByBaseline(), description = "$pct percent")
             // The % stands on the numeral's baseline, 2 dp after it.
             Text(
                 "%",
@@ -292,27 +299,30 @@ private fun BezelGauges(value: Double?, inner: Double?, pace: Double?, appearDel
     val outerColor by animateColorAsState(levelColor(value), motion.timed(Motion.MEDIUM_MS), label = "gauge color")
     val innerColor by animateColorAsState(levelColor(inner), motion.timed(Motion.MEDIUM_MS), label = "inner color")
     val pacePart = pace?.let { (it / 100.0).toFloat() }
+    val ambient = LocalAmbient.current
     Canvas(Modifier.fillMaxSize()) {
+        val a = ambient.dim
         val w = rings.big.toPx()
         val c = Offset(size.width / 2f, size.height / 2f)
         val r = size.minDimension / 2f - EDGE.toPx() - w / 2f
-        ring(RmngColors.SurfaceLow, c, r, w, 1f, track = true)
-        if (value != null) ring(outerColor, c, r, w, outer.value)
+        ring(RmngColors.SurfaceLow, c, r, w, 1f, track = true, alpha = 1f - a)
+        if (value != null) ring(outerColor, c, r, ambientWidth(w, a), outer.value)
         if (inner != null) {
             val iw = rings.inner.toPx()
             val ir = r - w / 2f - RING_GAP.toPx() - iw / 2f
-            ring(RmngColors.SurfaceLow, c, ir, iw, 1f, track = true)
-            ring(innerColor, c, ir, iw, inside.value)
+            ring(RmngColors.SurfaceLow, c, ir, iw, 1f, track = true, alpha = 1f - a)
+            ring(innerColor, c, ir, ambientWidth(iw, a), inside.value)
         }
         if (pacePart != null && tick.value > 0f) {
-            val a = (pacePart * 360f - 90f) * (PI.toFloat() / 180f)
-            val from = r - w / 2f - 3.dp.toPx()
-            val to = r + w / 2f + 1.dp.toPx()
+            val angle = (pacePart * 360f - 90f) * (PI.toFloat() / 180f)
+            // In ambient the tick crosses the thin ring only, and keeps clear of the bezel.
+            val from = lerp(r - w / 2f - 3.dp.toPx(), r - 4.dp.toPx(), a)
+            val to = lerp(r + w / 2f + 1.dp.toPx(), minOf(r + 3.dp.toPx(), size.minDimension / 2f - AMBIENT_EDGE_PX), a)
             drawLine(
                 RmngColors.OnSurface.copy(alpha = tick.value),
-                Offset(c.x + from * cos(a), c.y + from * sin(a)),
-                Offset(c.x + to * cos(a), c.y + to * sin(a)),
-                strokeWidth = 3.dp.toPx(),
+                Offset(c.x + from * cos(angle), c.y + from * sin(angle)),
+                Offset(c.x + to * cos(angle), c.y + to * sin(angle)),
+                strokeWidth = lerp(3.dp.toPx(), AMBIENT_ARC.toPx(), a),
                 cap = StrokeCap.Round,
             )
         }
@@ -324,13 +334,15 @@ private fun BezelGauges(value: Double?, inner: Double?, pace: Double?, appearDel
 private fun Gauge(value: Double?, stroke: Dp, appearDelay: Int, modifier: Modifier) {
     val sweep = rememberSweep(value, appearDelay)
     val motion = LocalMotion.current
+    val ambient = LocalAmbient.current
     val color by animateColorAsState(levelColor(value), motion.timed(Motion.MEDIUM_MS), label = "mini color")
     Canvas(modifier) {
+        val a = ambient.dim
         val w = stroke.toPx()
         val r = size.minDimension / 2f - w / 2f
         val c = Offset(size.width / 2f, size.height / 2f)
-        ring(RmngColors.SurfaceLow, c, r, w, 1f, track = true)
-        if (value != null) ring(color, c, r, w, sweep.value)
+        ring(RmngColors.SurfaceLow, c, r, w, 1f, track = true, alpha = 1f - a)
+        if (value != null) ring(color, c, r, ambientWidth(w, a), sweep.value)
     }
 }
 
@@ -364,10 +376,13 @@ private suspend fun sweepIn(a: Animatable<Float, *>, target: Float, delayMs: Int
     a.animateTo(target, motion.timed(GAUGE_SWEEP_MS, easing = Motion.EmphasizedDecelerate))
 }
 
-private fun DrawScope.ring(color: Color, c: Offset, r: Float, w: Float, part: Float, track: Boolean = false) {
-    if (part <= 0f) return
+/** A gauge ring [w] px wide, thinned toward [AMBIENT_ARC] by the ambient [dim]. */
+private fun DrawScope.ambientWidth(w: Float, dim: Float): Float = if (dim > 0f) lerp(w, AMBIENT_ARC.toPx(), dim) else w
+
+private fun DrawScope.ring(color: Color, c: Offset, r: Float, w: Float, part: Float, track: Boolean = false, alpha: Float = 1f) {
+    if (part <= 0f || alpha <= 0f) return
     if (track) {
-        drawCircle(color, radius = r, center = c, style = Stroke(width = w))
+        drawCircle(color, radius = r, center = c, style = Stroke(width = w), alpha = alpha)
         return
     }
     drawArc(

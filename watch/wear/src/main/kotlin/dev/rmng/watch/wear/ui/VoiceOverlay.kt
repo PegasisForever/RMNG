@@ -6,7 +6,6 @@ import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
-import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
@@ -67,9 +66,11 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.util.lerp
 import androidx.wear.compose.material3.Icon
 import androidx.wear.compose.material3.Text
+import dev.rmng.watch.wear.core.Pinch
+import dev.rmng.watch.wear.core.VoicePinch
 import dev.rmng.watch.wear.io.Hearing
 import dev.rmng.watch.wear.io.OrbRequest
-import dev.rmng.watch.wear.ui.motion.Haptic
+import dev.rmng.watch.wear.io.Haptic
 import dev.rmng.watch.wear.ui.motion.LocalHaptics
 import dev.rmng.watch.wear.ui.motion.LocalMotion
 import dev.rmng.watch.wear.ui.motion.Motion
@@ -77,7 +78,10 @@ import dev.rmng.watch.wear.ui.motion.OrbMode
 import dev.rmng.watch.wear.ui.motion.OrbTint
 import dev.rmng.watch.wear.ui.motion.PressHaptic
 import dev.rmng.watch.wear.ui.motion.VoiceOrb
+import dev.rmng.watch.wear.ui.motion.LocalAmbient
+import dev.rmng.watch.wear.ui.motion.ambientFill
 import dev.rmng.watch.wear.ui.motion.currentLiveClock
+import dev.rmng.watch.wear.ui.theme.AmbientInk
 import dev.rmng.watch.wear.ui.theme.RmngColors
 import dev.rmng.watch.wear.ui.theme.RmngType
 import kotlinx.coroutines.flow.collectLatest
@@ -110,6 +114,9 @@ class OrbStage {
  *
  * [level] is the raw voice level, which changes many times a second. The overlay smooths it on
  * a spring outside composition, so only the orb's drawing follows it.
+ *
+ * While [pinch] allows it, a double pinch presses Send now once words show, or Try again after
+ * a miss ([Pinch.voice]). The orb "Interrupt and speak" opened never takes it.
  */
 @Composable
 fun VoiceOverlay(
@@ -126,6 +133,7 @@ fun VoiceOverlay(
     onHeard: (text: String, orb: Rect) -> Unit,
     onClosed: () -> Unit,
     modifier: Modifier = Modifier,
+    pinch: Boolean = false,
 ) {
     val motion = LocalMotion.current
     val haptics = LocalHaptics.current
@@ -143,7 +151,10 @@ fun VoiceOverlay(
     val baseRadius = 25.dp
     val rawLevel by rememberUpdatedState(level)
     val smoothed = remember { Animatable(0f) }
-    LaunchedEffect(smoothed) {
+    // In ambient the orb holds still, whatever the microphone hears.
+    val dimmed = LocalAmbient.current.active
+    LaunchedEffect(smoothed, dimmed) {
+        if (dimmed) return@LaunchedEffect
         snapshotFlow { rawLevel() }.collectLatest { smoothed.animateTo(it, spring(dampingRatio = 0.7f, stiffness = 420f)) }
     }
     val heardLevel: () -> Float = { smoothed.value }
@@ -328,6 +339,16 @@ fun VoiceOverlay(
         // Cancel and Send now, Wear's dialog pair (Voice.dc.html): its centers 23 dp over the
         // bottom of the 60 dp Cancel. After a miss: Cancel, Keyboard and Try again.
         val missed = hearing as? Hearing.Missed
+        val pinchOn = LocalPinch.current.enabled
+        val pinchTo = if (!pinchOn) VoicePinch.NONE else Pinch.voice(
+            interrupt = request.now,
+            answers = !pinch,
+            leaving = leaving != null,
+            heard = (hearing as? Hearing.Listening)?.words?.isNotBlank() == true,
+            canRetry = missed?.again == true,
+        )
+        val sendSpot = rememberPinchSpot("voice.send")
+        val retrySpot = rememberPinchSpot("voice.retry")
         Row(
             Modifier.align(Alignment.BottomCenter).padding(bottom = maxHeight * ACTIONS_BOTTOM),
             horizontalArrangement = Arrangement.spacedBy(if (missed != null) 8.dp else maxWidth * PAIR_GAP),
@@ -339,7 +360,18 @@ fun VoiceOverlay(
                     cancel()
                     onKeyboard()
                 })
-                if (missed.again) RoundAction(Icons.Refresh, "Try again", tint.mid, if (request.now) RmngColors.OnAttnDeep else RmngColors.OnMine, 2, stage, onClick = onRetry)
+                if (missed.again) {
+                    RoundAction(
+                        Icons.Refresh,
+                        "Try again",
+                        tint.mid,
+                        if (request.now) RmngColors.OnAttnDeep else RmngColors.OnMine,
+                        2,
+                        stage,
+                        pinch = retrySpot.takeIf { pinchTo == VoicePinch.RETRY },
+                        onClick = onRetry,
+                    )
+                }
             } else {
                 DialogAction(Icons.CloseLine, "Cancel", RmngColors.Surface, RmngColors.OnSurface, 0, stage, confirm = false, onClick = ::cancel)
                 DialogAction(
@@ -351,6 +383,7 @@ fun VoiceOverlay(
                     stage,
                     confirm = true,
                     enabled = hearing is Hearing.Listening,
+                    pinch = sendSpot.takeIf { pinchTo == VoicePinch.SEND },
                     onClick = onFinish,
                 )
             }
@@ -464,7 +497,7 @@ private fun HeardWord(word: String, newest: Boolean, tint: OrbTint) {
 
 /**
  * A round button of the orb screen. It pops in after the orb lands, [index] places later, and
- * sinks while pressed.
+ * sinks while pressed. While [pinch] is set, a double pinch presses it.
  */
 @Composable
 private fun RoundAction(
@@ -476,27 +509,36 @@ private fun RoundAction(
     stage: OrbStage,
     enabled: Boolean = true,
     size: Dp = 52.dp,
+    pinch: PinchSpot? = null,
     onClick: () -> Unit,
 ) {
     val press = remember { MutableInteractionSource() }
     PressHaptic(press, Haptic.CLICK, enabled)
     val pressed by press.collectIsPressedAsState()
-    Box(
-        Modifier
-            .size(size)
-            .graphicsLayer {
-                val a = smooth(0.6f + 0.08f * index, 1f, stage.open.value)
-                val s = lerp(0.6f, 1f, a) * if (pressed) 0.92f else 1f
-                scaleX = s
-                scaleY = s
-                alpha = a * if (enabled) 1f else 0.45f
+    val ink = if (LocalAmbient.current.active) AmbientInk.on(container, content) else content
+    PinchHaptics {
+        Box(
+            Modifier
+                .size(size)
+                .graphicsLayer {
+                    val a = smooth(0.6f + 0.08f * index, 1f, stage.open.value)
+                    val s = lerp(0.6f, 1f, a) * if (pressed) 0.92f else 1f
+                    scaleX = s
+                    scaleY = s
+                    alpha = a * if (enabled) 1f else 0.45f
+                }
+                .ambientFill(container, CircleShape)
+                .clickable(interactionSource = press, indication = null, enabled = enabled, onClick = onClick)
+                .semantics { contentDescription = description }
+                .pinch(pinch, description.lowercase(), press, onClick),
+            contentAlignment = Alignment.Center,
+        ) {
+            if (pinch != null) {
+                PinchHint(pinch, tint = ink) { Icon(icon, contentDescription = null, tint = ink, modifier = Modifier.size(size * 0.45f)) }
+            } else {
+                Icon(icon, contentDescription = null, tint = ink, modifier = Modifier.size(size * 0.45f))
             }
-            .background(container, CircleShape)
-            .clickable(interactionSource = press, indication = null, enabled = enabled, onClick = onClick)
-            .semantics { contentDescription = description },
-        contentAlignment = Alignment.Center,
-    ) {
-        Icon(icon, contentDescription = null, tint = content, modifier = Modifier.size(size * 0.45f))
+        }
     }
 }
 
@@ -515,33 +557,40 @@ private fun DialogAction(
     stage: OrbStage,
     confirm: Boolean,
     enabled: Boolean = true,
+    pinch: PinchSpot? = null,
     onClick: () -> Unit,
 ) {
     val press = remember { MutableInteractionSource() }
     PressHaptic(press, Haptic.CLICK, enabled)
     val pressed by press.collectIsPressedAsState()
-    Box(
-        Modifier
-            .size(if (confirm) DpSize(63.dp, 54.dp) else DpSize(60.dp, 60.dp))
-            .graphicsLayer {
-                val a = smooth(0.6f + 0.08f * index, 1f, stage.open.value)
-                val s = lerp(0.6f, 1f, a) * if (pressed) 0.92f else 1f
-                scaleX = s
-                scaleY = s
-                alpha = a * if (enabled) 1f else 0.45f
-                if (confirm) rotationZ = -45f
+    val ink = if (LocalAmbient.current.active) AmbientInk.on(container, content) else content
+    PinchHaptics {
+        Box(
+            Modifier
+                .size(if (confirm) DpSize(63.dp, 54.dp) else DpSize(60.dp, 60.dp))
+                .graphicsLayer {
+                    val a = smooth(0.6f + 0.08f * index, 1f, stage.open.value)
+                    val s = lerp(0.6f, 1f, a) * if (pressed) 0.92f else 1f
+                    scaleX = s
+                    scaleY = s
+                    alpha = a * if (enabled) 1f else 0.45f
+                    if (confirm) rotationZ = -45f
+                }
+                .ambientFill(container, if (confirm) OvalShape else RoundedCornerShape(18.dp))
+                .clickable(interactionSource = press, indication = null, enabled = enabled, onClick = onClick)
+                .semantics { contentDescription = description }
+                .pinch(pinch, description.lowercase(), press, onClick),
+            contentAlignment = Alignment.Center,
+        ) {
+            val upright = Modifier.graphicsLayer { if (confirm) rotationZ = 45f }
+            val iconSize = if (confirm) 26.dp else 24.dp
+            if (pinch != null) {
+                // The hint stands upright in the turned oval, as the icon does.
+                PinchHint(pinch, upright, tint = ink) { Icon(icon, contentDescription = null, tint = ink, modifier = Modifier.size(iconSize)) }
+            } else {
+                Icon(icon, contentDescription = null, tint = ink, modifier = Modifier.size(iconSize).then(upright))
             }
-            .background(container, if (confirm) OvalShape else RoundedCornerShape(18.dp))
-            .clickable(interactionSource = press, indication = null, enabled = enabled, onClick = onClick)
-            .semantics { contentDescription = description },
-        contentAlignment = Alignment.Center,
-    ) {
-        Icon(
-            icon,
-            contentDescription = null,
-            tint = content,
-            modifier = Modifier.size(if (confirm) 26.dp else 24.dp).graphicsLayer { if (confirm) rotationZ = 45f },
-        )
+        }
     }
 }
 

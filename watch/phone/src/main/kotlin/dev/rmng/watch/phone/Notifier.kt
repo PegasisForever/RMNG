@@ -10,6 +10,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
+import android.os.Bundle
 import androidx.compose.ui.graphics.toArgb
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
@@ -20,12 +21,14 @@ import androidx.core.net.toUri
 import dev.rmng.watch.phone.ui.RmngColors
 import dev.rmng.watch.shared.Agent
 import dev.rmng.watch.shared.AttentionEvent
+import dev.rmng.watch.shared.WebLink
 
 /**
  * The phone's notifications. Attention notifications are MessagingStyle with Reply, Mark seen
  * and Mute actions: the clone's name is the conversation, and the agent (with its Claude, Codex
- * or Cursor mark as a bitmap avatar) is the sender. Android bridges them to the watch with
- * their actions, and voice reply works there through the RemoteInput.
+ * or Cursor mark as a bitmap avatar) is the sender. Android bridges them to the watch, where
+ * Reply shows inline, voice reply works through the RemoteInput, and Open on watch opens the
+ * RMNG watch app at the clone.
  */
 class Notifier(context: Context) {
     private val context = context.applicationContext
@@ -129,15 +132,20 @@ class Notifier(context: Context) {
             .addRemoteInput(reply)
             .setAllowGeneratedReplies(true)
             .setSemanticAction(NotificationCompat.Action.SEMANTIC_ACTION_REPLY)
-            .setShowsUserInterface(false)
+            .opensNothing()
+            .extend(NotificationCompat.Action.WearableExtender().setHintDisplayActionInline(true))
             .build()
         val seenAction = NotificationCompat.Action.Builder(R.drawable.ic_done, "Mark seen", actionIntent(ActionReceiver.ACTION_SEEN, clone))
             .setSemanticAction(NotificationCompat.Action.SEMANTIC_ACTION_MARK_AS_READ)
-            .setShowsUserInterface(false)
+            .opensNothing()
             .build()
         val muteAction = NotificationCompat.Action.Builder(R.drawable.ic_mute, "Mute", actionIntent(ActionReceiver.ACTION_MUTE, clone))
             .setSemanticAction(NotificationCompat.Action.SEMANTIC_ACTION_MUTE)
-            .setShowsUserInterface(false)
+            .opensNothing()
+            .build()
+        // Runs on the phone, like every bridged action, and starts the watch app remotely.
+        val openOnWatchAction = NotificationCompat.Action.Builder(R.drawable.ic_watch, OPEN_ON_WATCH, actionIntent(ActionReceiver.ACTION_OPEN_ON_WATCH, clone))
+            .opensNothing()
             .build()
         return NotificationCompat.Builder(context, CHANNEL_ATTENTION)
             .setSmallIcon(R.drawable.ic_stat_rmng)
@@ -148,24 +156,37 @@ class Notifier(context: Context) {
             .setCategory(NotificationCompat.CATEGORY_MESSAGE)
             .setPriority(NotificationCompat.PRIORITY_HIGH)
             .setSilent(!alert)
-            // A tap opens the web app and leaves the notification: it goes when the clone
+            // A tap opens the clone in the web app and leaves the notification: it goes when the clone
             // leaves the attention list (seen there), so phone and watch follow the web app.
             // Only a swipe, Clear all or a watch dismissal fires the delete intent, which is
             // what keeps a reconnect from posting the clone again.
             .setAutoCancel(false)
             .setShowWhen(true)
-            .setContentIntent(openServer(serverUrl))
+            .setContentIntent(openClone(clone, serverUrl))
             .setDeleteIntent(actionIntent(ActionReceiver.ACTION_DISMISSED, clone))
             .addAction(replyAction)
             .addAction(seenAction)
             .addAction(muteAction)
-            .extend(NotificationCompat.WearableExtender().setDismissalId(AttentionText.dismissalId(clone)))
-            .addExtras(android.os.Bundle().apply {
+            .extend(
+                NotificationCompat.WearableExtender()
+                    .setDismissalId(AttentionText.dismissalId(clone))
+                    // Watch actions replace the phone's on the watch, so the list repeats them.
+                    .addActions(listOf(replyAction, openOnWatchAction, seenAction, muteAction)),
+            )
+            .addExtras(Bundle().apply {
                 putString(EXTRA_CLONE, clone)
                 putString(EXTRA_NAME, name)
             })
             .build()
     }
+
+    /**
+     * setShowsUserInterface(false), also on the watch. androidx writes the watch's action list
+     * without that flag, and it then reads as true, so the extras carry it under the key androidx
+     * uses for the phone's list.
+     */
+    private fun NotificationCompat.Action.Builder.opensNothing() = setShowsUserInterface(false)
+        .addExtras(Bundle().apply { putBoolean(EXTRA_SHOWS_USER_INTERFACE, false) })
 
     private fun actionIntent(action: String, clone: String, mutable: Boolean = false): PendingIntent {
         val intent = Intent(context, ActionReceiver::class.java)
@@ -178,10 +199,14 @@ class Notifier(context: Context) {
         return PendingIntent.getBroadcast(context, 0, intent, flags)
     }
 
-    /** Opens the web app at the server URL, or this app when none is set. */
-    private fun openServer(serverUrl: String?): PendingIntent {
-        val intent = if (serverUrl != null) {
-            Intent(Intent.ACTION_VIEW, serverUrl.toUri())
+    /**
+     * Opens [clone]'s page in the web app ([WebLink.clone]), or this app when no server URL is
+     * set. Each clone's link is its own data URI, so each clone gets its own PendingIntent.
+     */
+    private fun openClone(clone: String, serverUrl: String?): PendingIntent {
+        val url = WebLink.clone(serverUrl, clone)
+        val intent = if (url != null) {
+            Intent(Intent.ACTION_VIEW, url.toUri())
         } else {
             Intent(context, MainActivity::class.java)
         }
@@ -310,5 +335,11 @@ class Notifier(context: Context) {
         const val KEY_REPLY = "reply"
         const val EXTRA_CLONE = "dev.rmng.watch.clone"
         const val EXTRA_NAME = "dev.rmng.watch.cloneName"
+
+        /** The watch-only action's title. */
+        const val OPEN_ON_WATCH = "Open on watch"
+
+        /** NotificationCompat.Action.EXTRA_SHOWS_USER_INTERFACE, which androidx keeps package-private. */
+        private const val EXTRA_SHOWS_USER_INTERFACE = "android.support.action.showsUserInterface"
     }
 }

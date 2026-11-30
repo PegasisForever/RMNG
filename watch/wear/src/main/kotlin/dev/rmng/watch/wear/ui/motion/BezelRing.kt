@@ -31,6 +31,7 @@ import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.util.lerp
+import dev.rmng.watch.wear.io.Haptic
 import dev.rmng.watch.wear.ui.theme.RmngColors
 import kotlin.math.PI
 import kotlin.math.min
@@ -61,7 +62,7 @@ enum class RingState {
 
 /**
  * One arc of the ring. [alert] marks a clone in the summary's `attention` list: when it turns
- * on, the arc ripples and double clicks.
+ * on, the arc ripples and plays [Haptic.NEEDS_YOU].
  */
 @Immutable
 data class RingSegment(val key: String, val state: RingState, val alert: Boolean = false)
@@ -76,11 +77,14 @@ data class RingSegment(val key: String, val state: RingState, val alert: Boolean
  * - A state change crossfades the color and springs the arc's width. Reorders, arrivals and
  *   departures slide the arcs around the ring on [Motion.SETTLE_STIFFNESS].
  * - A segment whose [RingSegment.alert] turns on flashes, sends one ripple inward and plays a
- *   double click on the same frame. [onAlert] is called in that frame.
+ *   [Haptic.NEEDS_YOU] on the same frame. [onAlert] is called in that frame.
  * - [highlightKey] lights the arc of the list row in focus (the crown moves it).
  * - [unreachable] turns the whole ring dim grey and still.
+ * - [silent] keeps that haptic off while another screen covers the ring.
  *
- * On first show the arcs draw themselves in clockwise with the list's stagger.
+ * On first show the arcs draw themselves in clockwise with the list's stagger. In ambient
+ * ([Ambient]) the track goes and the arcs thin to [AMBIENT_ARC] outlines, still, and they
+ * thicken back as the screen wakes.
  */
 @Composable
 fun BezelRing(
@@ -92,13 +96,18 @@ fun BezelRing(
     thickness: Dp = 6.dp,
     track: Dp = 8.dp,
     clock: LiveClock = currentLiveClock(),
+    silent: Boolean = false,
     onAlert: (key: String) -> Unit = {},
 ) {
     val motion = LocalMotion.current
     val haptics = LocalHaptics.current
+    val ambient = LocalAmbient.current
     val scope = rememberCoroutineScope()
     val model = remember { RingModel() }
     val alertCallback by rememberUpdatedState(onAlert)
+    // The segments effect below outlives the pass that launched it: it reads silent as it is now.
+    val silentNow by rememberUpdatedState(silent)
+    val buzz = { if (silentNow) HapticChoreographer.Silent else haptics }
 
     LaunchedEffect(segments) {
         // The first segments ever shown draw themselves in. Later ones arrive one by one.
@@ -132,7 +141,7 @@ fun BezelRing(
                     }
                     scope.launch { seg.start.animateTo(start, motion.settle()) }
                     scope.launch { seg.sweep.animateTo(sweep, motion.settle()) }
-                    if (s.alert) scope.launch { model.alert(seg, haptics, motion) { alertCallback(s.key) } }
+                    if (s.alert) scope.launch { model.alert(seg, buzz(), motion) { alertCallback(s.key) } }
                 }
             } else {
                 val changed = existing.state != s.state
@@ -151,7 +160,7 @@ fun BezelRing(
                         existing.boost.animateTo(0f, motion.settle())
                     }
                 }
-                if (newAlert) scope.launch { model.alert(existing, haptics, motion) { alertCallback(s.key) } }
+                if (newAlert) scope.launch { model.alert(existing, buzz(), motion) { alertCallback(s.key) } }
             }
         }
         // Departures fold into their own center, then go.
@@ -192,21 +201,26 @@ fun BezelRing(
     KeepTicking(clock, moving)
 
     Canvas(modifier.fillMaxSize().clearAndSetSemantics { }) {
+        val a = ambient.dim
         val w = thickness.toPx()
         val tw = track.toPx()
         val r = size.minDimension / 2f - inset.toPx() - tw / 2f
         if (r <= 0f) return@Canvas
         val c = Offset(size.width / 2f, size.height / 2f)
         val dim = model.dim.value
-        val capDeg = (w / 2f / r) * (180f / PI.toFloat())
+        val thin = AMBIENT_ARC.toPx()
+        val capDeg = (lerp(w, thin, a) / 2f / r) * (180f / PI.toFloat())
 
         // The track. Brighter grey when the server cannot be reached, so the ring still reads.
-        drawCircle(
-            lerp(RmngColors.Track, RmngColors.Surface, dim * if (model.segs.isEmpty()) 1f else 0.4f),
-            radius = r,
-            center = c,
-            style = Stroke(width = tw),
-        )
+        if (a < 1f) {
+            drawCircle(
+                lerp(RmngColors.Track, RmngColors.Surface, dim * if (model.segs.isEmpty()) 1f else 0.4f),
+                radius = r,
+                center = c,
+                style = Stroke(width = tw),
+                alpha = 1f - a,
+            )
+        }
         val cometDeg = COMET_LENGTH.toPx() / r * (180f / PI.toFloat())
 
         for (key in model.drawOrder()) {
@@ -217,27 +231,29 @@ fun BezelRing(
             val color = lerp(seg.color.value, RmngColors.Surface, dim)
             val breathing = seg.state == RingState.ATTENTION && dim < 1f
             val breath = if (breathing) clock.wave() else 1f
-            val width = w * (1f + 0.33f * seg.boost.value) * if (breathing) lerp(1f, tw / w, breath) else 1f
-            val alpha = if (breathing) lerp(0.55f, 1f, breath) else 1f
+            val full = w * (1f + 0.33f * seg.boost.value) * if (breathing) lerp(1f, tw / w, breath) else 1f
+            val width = if (a > 0f) lerp(full, thin, a) else full
+            val alpha = if (breathing) lerp(lerp(0.55f, 1f, breath), 1f, a) else 1f
             val visStart = start + capDeg
             val visSweep = (sweep - 2 * capDeg).coerceAtLeast(0.01f)
 
             if (seg.state == RingState.UNKNOWN) {
                 // No reading: a hollow arc, the ring version of the hollow amber dot.
-                arc(color.copy(alpha = alpha), c, r - w * 0.35f, visStart, visSweep, 1.dp.toPx())
-                arc(color.copy(alpha = alpha), c, r + w * 0.35f, visStart, visSweep, 1.dp.toPx())
+                val gap = lerp(w, thin, a) * 0.35f
+                arc(color.copy(alpha = alpha), c, r - gap, visStart, visSweep, 1.dp.toPx())
+                arc(color.copy(alpha = alpha), c, r + gap, visStart, visSweep, 1.dp.toPx())
             } else {
                 arc(color.copy(alpha = alpha), c, r, visStart, visSweep, width)
             }
-            if (seg.state == RingState.WORKING && clock.animating && dim < 1f) {
-                comet(c, r, w, visStart, visSweep, cometDeg, clock.loop(Motion.SWEEP_MS, seg.index * COMET_OFFSET_MS), 1f - dim)
+            if (seg.state == RingState.WORKING && clock.animating && dim < 1f && a < 1f) {
+                comet(c, r, w, visStart, visSweep, cometDeg, clock.loop(Motion.SWEEP_MS, seg.index * COMET_OFFSET_MS), (1f - dim) * (1f - a))
             }
-            val flash = seg.flash.value
+            val flash = seg.flash.value * (1f - a)
             if (flash > 0f) arc(RmngColors.OnSurface.copy(alpha = flash), c, r, visStart, visSweep, width * (1f + 0.33f * flash))
         }
 
         // The focused row's arc: lit brighter and wider, with a light rim just inside the track.
-        val hl = model.highlight.value
+        val hl = model.highlight.value * (1f - a)
         if (hl > 0f && model.hlSweep.value > 0.05f) {
             val hs = model.hlStart.value + capDeg
             val hw = (model.hlSweep.value - 2 * capDeg).coerceAtLeast(0.01f)
@@ -252,10 +268,10 @@ fun BezelRing(
             val p = rip.progress.value
             val e = Motion.Ripple.transform(p)
             val radius = lerp(r, r * 0.6f, e)
-            val a = 0.7f * (1f - (p / 0.7f).coerceAtMost(1f))
-            if (a <= 0f) continue
+            val ra = 0.7f * (1f - (p / 0.7f).coerceAtMost(1f)) * (1f - a)
+            if (ra <= 0f) continue
             drawCircle(
-                RmngColors.Attn.copy(alpha = a),
+                RmngColors.Attn.copy(alpha = ra),
                 radius = radius,
                 center = c,
                 style = Stroke(width = lerp(3.dp.toPx(), 1.dp.toPx(), e)),
@@ -265,7 +281,7 @@ fun BezelRing(
                 Brush.radialGradient(
                     0f to RmngColors.Attn.copy(alpha = 0f),
                     0.86f to RmngColors.Attn.copy(alpha = 0f),
-                    1f to RmngColors.Attn.copy(alpha = a * 0.15f),
+                    1f to RmngColors.Attn.copy(alpha = ra * 0.15f),
                     center = c,
                     radius = radius,
                 ),
@@ -334,11 +350,11 @@ private class RingModel {
     fun drawOrder(): List<String> = segs.keys.filter { it !in order } + order
 
     /**
-     * A new attention event on [seg]: the ripple, the flash and the double click all start on
-     * the frame [haptics] returns.
+     * A new attention event on [seg]: the ripple, the flash and [Haptic.NEEDS_YOU] all start
+     * on the frame [haptics] returns.
      */
     suspend fun alert(seg: Seg, haptics: HapticChoreographer, motion: MotionSpec, onFrame: () -> Unit) {
-        haptics.onFrame(Haptic.DOUBLE_CLICK)
+        haptics.onFrame(Haptic.NEEDS_YOU)
         onFrame()
         if (motion.reduced) return
         val ripple = Ripple()
@@ -357,6 +373,9 @@ private class RingModel {
         ripples.remove(ripple)
     }
 }
+
+/** An arc's width in ambient: the watch face's ambient ring. */
+val AMBIENT_ARC = 1.5.dp
 
 /** The visible gap between arcs, in degrees. */
 private const val GAP_DEG = 2.5f

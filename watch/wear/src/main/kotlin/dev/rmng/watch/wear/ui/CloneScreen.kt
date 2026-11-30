@@ -5,7 +5,6 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
-import androidx.compose.foundation.background
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.PaddingValues
@@ -29,16 +28,22 @@ import androidx.wear.compose.material3.SurfaceTransformation
 import androidx.wear.compose.material3.lazy.TransformationSpec
 import androidx.wear.compose.material3.lazy.rememberTransformationSpec
 import androidx.wear.compose.material3.lazy.transformedHeight
+import androidx.wear.compose.material3.onehandedgesture.OneHandedGestureIndicatorSize
 import dev.rmng.watch.wear.ui.motion.AnimatedStatusDot
 import dev.rmng.watch.wear.ui.motion.BezelHalo
 import dev.rmng.watch.wear.ui.motion.ContainerTransformScope
 import dev.rmng.watch.wear.ui.motion.DotState
 import dev.rmng.watch.wear.ui.motion.HaloState
-import dev.rmng.watch.wear.ui.motion.Haptic
+import dev.rmng.watch.wear.io.Haptic
 import dev.rmng.watch.wear.ui.motion.LocalMotion
 import dev.rmng.watch.wear.ui.motion.Motion
 import dev.rmng.watch.wear.ui.motion.PressHaptic
+import dev.rmng.watch.wear.ui.motion.LocalAmbient
 import dev.rmng.watch.wear.ui.motion.ProvideLiveClock
+import dev.rmng.watch.wear.ui.motion.ambientFill
+import dev.rmng.watch.wear.ui.motion.border
+import dev.rmng.watch.wear.ui.motion.collectAsHeldState
+import dev.rmng.watch.wear.ui.motion.colors
 import dev.rmng.watch.wear.ui.theme.RmngColors
 import dev.rmng.watch.wear.ui.theme.RmngType
 import androidx.compose.foundation.layout.Arrangement
@@ -46,9 +51,11 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -57,7 +64,6 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.ViewModel
-import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewModelScope
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.wear.compose.material3.AlertDialog
@@ -74,6 +80,8 @@ import dev.rmng.watch.wear.AppGraph
 import dev.rmng.watch.wear.core.ChatUi
 import dev.rmng.watch.wear.core.FleetModel
 import dev.rmng.watch.wear.core.Format
+import dev.rmng.watch.wear.core.OwnAction
+import dev.rmng.watch.wear.core.Pinch
 import dev.rmng.watch.wear.graph
 import dev.rmng.watch.wear.io.rememberVoice
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -89,7 +97,10 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 
-/** Runs one server action and reports it in [notice]: "Sent", or the failure. */
+/**
+ * Runs one server action and reports it in [notice]: "Sent", or the failure. A done action
+ * plays the delivered haptic, as a sent message does, and a failed one the heavy click.
+ */
 open class ActionViewModel(protected val graph: AppGraph) : ViewModel() {
     private val _notice = MutableStateFlow<String?>(null)
     val notice: StateFlow<String?> = _notice
@@ -102,12 +113,12 @@ open class ActionViewModel(protected val graph: AppGraph) : ViewModel() {
             _busy.value = true
             val shown = try {
                 block()
-                graph.haptics.click()
+                graph.haptics.play(Haptic.CONFIRM)
                 done
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                graph.haptics.heavy()
+                graph.haptics.play(Haptic.HEAVY)
                 "Failed: ${e.reason()}"
             } finally {
                 _busy.value = false
@@ -145,7 +156,9 @@ class CloneViewModel(graph: AppGraph, val id: String) : ActionViewModel(graph) {
         )
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(0), ChatUi())
 
-    fun talk(text: String) = act("Sent to the host agent") { graph.api.sendChat(id, text) }
+    fun talk(text: String) = act("Sent to the host agent") {
+        graph.fleetBeats.owned(id, OwnAction.STARTS_RUN) { graph.api.sendChat(id, text) }
+    }
     fun seen() = act("Marked seen") { graph.api.seen(id) }
     fun mute(muted: Boolean) = act(if (muted) "Muted" else "Unmuted") { graph.api.mute(id, muted) }
     fun activate() = act("Shown on the desk") { graph.api.activate(id) }
@@ -162,11 +175,11 @@ fun CloneScreen(
 ) {
     val graph = LocalContext.current.graph
     val vm = viewModel(key = "clone:$id") { CloneViewModel(graph, id) }
-    val row by vm.row.collectAsStateWithLifecycle()
-    val attention by vm.attention.collectAsStateWithLifecycle()
-    val chat by vm.chat.collectAsStateWithLifecycle()
-    val notice by vm.notice.collectAsStateWithLifecycle()
-    val busy by vm.busy.collectAsStateWithLifecycle()
+    val row by vm.row.collectAsHeldState()
+    val attention by vm.attention.collectAsHeldState()
+    val chat by vm.chat.collectAsHeldState()
+    val notice by vm.notice.collectAsHeldState()
+    val busy by vm.busy.collectAsHeldState()
     val voice = rememberVoice("Talk to the host agent") { text, _ -> vm.talk(text) }
     CloneView(
         id = id,
@@ -205,8 +218,12 @@ class CloneActions(
  * One clone: its state and title (which fly in from the fleet card), its sessions, the host
  * agent's live activity, the other actions, and Speak always one tap away at the bottom edge.
  * Sessions comes right under the title, so its "1 waiting" line clears Speak on the 41 mm
- * screen too. A working clone has the busy halo sweeping the bezel. [attention]: the clone is
- * in the summary's `attention` list. Pure: screenshot tests drive it.
+ * screen too. A working clone has the busy halo sweeping the bezel. While a session waits, a
+ * double pinch presses Sessions ([Pinch.clone]). [attention]: the clone is in the summary's
+ * `attention` list. Pure: screenshot tests drive it.
+ *
+ * In ambient the buttons and the card are outlines, Speak hides and Show on desk's confirm steps
+ * aside (DESIGN.md, "Ambient").
  */
 @Composable
 fun CloneView(
@@ -233,16 +250,30 @@ fun CloneView(
     fun Modifier.shared(name: String, textScale: Float? = null) = transform?.run { sharedElement(name, textScale) } ?: this
     fun Modifier.reveal(i: Int) = transform?.run { revealed(i) } ?: this
 
+    // The double pinch presses Sessions while a session waits, the button shows, and nothing
+    // moves or stands over the screen.
+    val pinchOn = LocalPinch.current.enabled
+    val waits = pinchOn && (row?.sessions?.waiting ?: 0) > 0
+    val latestRow by rememberUpdatedState(row)
+    val front by rememberUpdatedState(pinchOn && transform?.moving != true && voice.request == null && !confirmDesk)
+    val pinchSessions by remember(state, pinchOn) {
+        derivedStateOf { pinchOn && Pinch.clone(latestRow, front, state.inPlainView("sessions")) }
+    }
+    val sessionsSpot = rememberPinchSpot("clone.sessions")
+
     ProvideLiveClock {
         BoxWithConstraints(Modifier.fillMaxSize()) {
           val screen = this
           val side = rowSide()
           Box(Modifier.fillMaxSize().then(with(chrome.orb) { Modifier.under() })) {
             // Its own time text: over the fleet, whose time sits lower, inside the ring.
-            ScreenScaffold(scrollState = state, timeText = { RmngTimeText() }) { padding ->
+            ScreenScaffold(scrollState = state, timeText = { RmngTimeText() }, scrollIndicator = { ListScrollIndicator(state) }) { padding ->
+                val crown = rememberCardCrown(state)
                 TransformingLazyColumn(
                     state = state,
+                    modifier = crown.modifier,
                     contentPadding = PaddingValues(start = side, end = side, top = padding.calculateTopPadding() + 6.dp, bottom = SPEAK_CLEARANCE),
+                    rotaryScrollableBehavior = crown.behavior,
                 ) {
                     item(key = "header") {
                         Column(
@@ -286,6 +317,8 @@ fun CloneView(
                             modifier = Modifier.reveal(1),
                             primary = true,
                             accent = sessionsTint(row?.sessions),
+                            pinch = sessionsSpot.takeIf { waits },
+                            pinched = pinchSessions,
                         )
                     }
                     item(key = "activity") {
@@ -351,18 +384,26 @@ fun CloneView(
         }
     }
 
-    AlertDialog(
+    DeskConfirm(
         visible = confirmDesk,
-        onDismissRequest = { confirmDesk = false },
+        onDismiss = { confirmDesk = false },
+        onConfirm = {
+            confirmDesk = false
+            actions.desk()
+        },
+    )
+}
+
+/** Show on desk's confirm. It steps aside while the screen is dimmed, and comes back on wake. */
+@Composable
+internal fun DeskConfirm(visible: Boolean, onDismiss: () -> Unit, onConfirm: () -> Unit) {
+    AlertDialog(
+        visible = visible && !LocalAmbient.current.active,
+        onDismissRequest = onDismiss,
         title = { Text("Show on desk?") },
         text = { Text("This switches the clone on every open desk and phone.", textAlign = TextAlign.Center) },
-        confirmButton = {
-            AlertDialogDefaults.ConfirmButton(onClick = {
-                confirmDesk = false
-                actions.desk()
-            })
-        },
-        dismissButton = { AlertDialogDefaults.DismissButton(onClick = { confirmDesk = false }) },
+        confirmButton = { AlertDialogDefaults.ConfirmButton(onClick = onConfirm) },
+        dismissButton = { AlertDialogDefaults.DismissButton(onClick = onDismiss) },
     )
 }
 
@@ -407,45 +448,58 @@ private fun TransformingLazyColumnItemScope.ActionButton(
     primary: Boolean = false,
     outlined: Boolean = false,
     accent: Color = RmngColors.OnSurfaceVar,
+    /** The hint, which stands in for the icon. */
+    pinch: PinchSpot? = null,
+    /** The button takes the double pinch now. */
+    pinched: Boolean = false,
 ) {
     val press = remember { MutableInteractionSource() }
     PressHaptic(press, Haptic.CLICK, enabled)
-    Button(
-        onClick = onClick,
-        enabled = enabled,
-        modifier = modifier.transformedHeight(this, spec).fillMaxWidth(),
-        colors = when {
-            outlined -> ButtonDefaults.outlinedButtonColors()
-            primary -> ButtonDefaults.filledTonalButtonColors(
-                containerColor = RmngColors.Surface,
-                contentColor = RmngColors.OnSurface,
-                secondaryContentColor = accent,
-                iconColor = accent,
-            )
-            else -> ButtonDefaults.filledTonalButtonColors(
-                containerColor = RmngColors.Surface,
-                contentColor = RmngColors.OnSurface,
-                secondaryContentColor = RmngColors.OnSurfaceVar,
-                iconColor = RmngColors.OnSurfaceVar,
-            )
-        },
-        border = if (outlined) ButtonDefaults.outlinedButtonBorder(enabled = enabled) else null,
-        transformation = SurfaceTransformation(spec),
-        interactionSource = press,
-        icon = { ButtonIcon(icon, null) },
-        label = { Text(label) },
-        secondaryLabel = secondary?.let { { Text(it, maxLines = 1, overflow = TextOverflow.Ellipsis) } },
-    )
+    val ambient = LocalAmbient.current
+    PinchHaptics {
+        Button(
+            onClick = onClick,
+            enabled = enabled,
+            modifier = modifier.transformedHeight(this, spec).fillMaxWidth()
+                .pinch(pinch.takeIf { pinched && enabled }, label.lowercase(), press, onClick),
+            colors = ambient.colors(when {
+                outlined -> ButtonDefaults.outlinedButtonColors()
+                primary -> ButtonDefaults.filledTonalButtonColors(
+                    containerColor = RmngColors.Surface,
+                    contentColor = RmngColors.OnSurface,
+                    secondaryContentColor = accent,
+                    iconColor = accent,
+                )
+                else -> ButtonDefaults.filledTonalButtonColors(
+                    containerColor = RmngColors.Surface,
+                    contentColor = RmngColors.OnSurface,
+                    secondaryContentColor = RmngColors.OnSurfaceVar,
+                    iconColor = RmngColors.OnSurfaceVar,
+                )
+            }),
+            border = ambient.border(RmngColors.Surface, if (outlined) ButtonDefaults.outlinedButtonBorder(enabled = enabled) else null),
+            transformation = SurfaceTransformation(spec),
+            interactionSource = press,
+            icon = {
+                // The icon slot is 24 dp: the small hint.
+                if (pinch != null) PinchHint(pinch, size = OneHandedGestureIndicatorSize.Small) { Box { ButtonIcon(icon, null) } } else ButtonIcon(icon, null)
+            },
+            label = { Text(label) },
+            secondaryLabel = secondary?.let { { Text(it, maxLines = 1, overflow = TextOverflow.Ellipsis) } },
+        )
+    }
 }
 
 @Composable
 private fun TransformingLazyColumnItemScope.HostChatCard(chat: ChatUi, onClick: () -> Unit, spec: TransformationSpec, modifier: Modifier) {
     val messages = chat.chat?.messages?.takeLast(3).orEmpty()
+    val ambient = LocalAmbient.current
     Card(
         onClick = onClick,
         modifier = modifier.transformedHeight(this, spec).fillMaxWidth(),
         transformation = SurfaceTransformation(spec),
-        colors = CardDefaults.cardColors(containerColor = RmngColors.SurfaceLow),
+        colors = ambient.colors(CardDefaults.cardColors(containerColor = RmngColors.SurfaceLow)),
+        border = ambient.border(RmngColors.SurfaceLow),
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Icon(Icons.Chat, contentDescription = null, tint = RmngColors.OnSurfaceVar, modifier = Modifier.size(14.dp))
@@ -471,29 +525,54 @@ private fun TransformingLazyColumnItemScope.HostChatCard(chat: ChatUi, onClick: 
     }
 }
 
-/** "Sent to the host agent" or the failure, rising above the edge button for a moment. */
+/** A [NoticeChip]'s colors. */
+internal enum class NoticeTone(val surface: Color, val text: Color) {
+    /** An action went through. */
+    DONE(RmngColors.MineDeep, RmngColors.OnSurface),
+    FAILED(RmngColors.AttnDeep, RmngColors.OnAttnDeep),
+
+    /** The app could not go where it was asked. */
+    WARN(RmngColors.WaitDeep, RmngColors.WaitTx),
+
+    /** News with nothing done or wrong. */
+    INFO(RmngColors.Surface, RmngColors.OnSurface),
+    ;
+
+    companion object {
+        /** An action's notice: "Sent to the host agent", or "Failed: ..." */
+        fun of(notice: String?): NoticeTone = if (notice?.startsWith("Failed") == true) FAILED else DONE
+    }
+}
+
+/**
+ * "Sent to the host agent" or the failure, rising above the edge button for a moment. In ambient
+ * it is an outline with a black inside, so the rows under it do not show through.
+ */
 @Composable
-internal fun NoticeChip(notice: String?, modifier: Modifier) {
+internal fun NoticeChip(notice: String?, modifier: Modifier, tone: NoticeTone = NoticeTone.of(notice)) {
     val motion = LocalMotion.current
     var last by remember { mutableStateOf(notice) }
-    if (notice != null) last = notice
+    var lastTone by remember { mutableStateOf(tone) }
+    if (notice != null) {
+        last = notice
+        lastTone = tone
+    }
     AnimatedVisibility(
         visible = notice != null,
         modifier = modifier,
         enter = slideInVertically(motion.settle()) { it } + fadeIn(motion.enter(Motion.SHORT_MS)),
         exit = slideOutVertically(motion.exit()) { it / 2 } + fadeOut(motion.exit(Motion.SHORT_MS)),
     ) {
-        val failed = last?.startsWith("Failed") == true
         Text(
             last.orEmpty(),
             style = RmngType.LabelS,
-            color = if (failed) RmngColors.OnAttnDeep else RmngColors.OnSurface,
+            color = lastTone.text,
             textAlign = TextAlign.Center,
             maxLines = 2,
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier
                 .padding(horizontal = 28.dp)
-                .background(if (failed) RmngColors.AttnDeep else RmngColors.MineDeep, RoundedCornerShape(14.dp))
+                .ambientFill(lastTone.surface, RoundedCornerShape(14.dp), opaque = true)
                 .padding(horizontal = 12.dp, vertical = 6.dp),
         )
     }

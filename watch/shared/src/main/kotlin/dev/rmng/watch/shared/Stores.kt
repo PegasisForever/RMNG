@@ -38,6 +38,9 @@ class SummaryCache(context: Context) {
 
     suspend fun load(): WatchSummary? = summary.first()
 
+    /** The cached summary and the epoch ms it was saved at, read from one snapshot of the store. */
+    suspend fun loadStamped(): Pair<WatchSummary?, Long?> = store.data.first().let { parse(it[SUMMARY_JSON]) to it[SAVED_AT] }
+
     suspend fun loadJson(): String? = json.first()
 
     suspend fun save(summary: WatchSummary) =

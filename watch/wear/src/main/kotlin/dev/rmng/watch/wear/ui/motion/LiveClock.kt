@@ -25,7 +25,9 @@ import kotlinx.coroutines.flow.update
  * The time base of the infinite animations on one screen (the comet, the breathing, the
  * spinning arcs). It ticks only while something on the screen needs it ([KeepTicking]), the
  * screen is resumed and motion is not reduced, so a screen where nothing moves draws no frames.
- * It resumes where it stopped.
+ * After a pause of its screen or of [KeepTicking] it resumes where it stopped. Reduced motion,
+ * which ambient also sets, swaps in [LiveClock.Still], so after a wake the animations start again
+ * at phase 0.
  *
  * Read [loop] and [wave] in a draw or graphicsLayer lambda only: the value changes every frame,
  * and reading it there redraws without recomposing. Read them only in the branch that moves,
@@ -96,6 +98,9 @@ fun KeepTicking(clock: LiveClock, active: Boolean = true) {
 /**
  * A [LiveClock] that ticks while this composition's lifecycle is resumed, [enabled] is true,
  * motion is not reduced and a [KeepTicking] holds it.
+ *
+ * [enabled] pauses the same clock rather than swapping in [LiveClock.Still]: a new instance
+ * would recompose every part that reads it and restart them all at phase 0.
  */
 @Composable
 fun rememberLiveClock(enabled: Boolean = true): LiveClock {
@@ -103,9 +108,8 @@ fun rememberLiveClock(enabled: Boolean = true): LiveClock {
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     val state by lifecycle.currentStateAsState()
     val resumed = state.isAtLeast(Lifecycle.State.RESUMED)
-    val animating = enabled && !reduced
-    val clock = remember(animating) { if (animating) LiveClock(animating = true) else LiveClock.Still }
-    if (animating && resumed) {
+    val clock = remember(reduced) { if (reduced) LiveClock.Still else LiveClock(animating = true) }
+    if (enabled && resumed && !reduced) {
         LaunchedEffect(clock) { clock.run() }
     }
     return clock

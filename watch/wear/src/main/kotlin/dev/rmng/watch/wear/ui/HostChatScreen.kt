@@ -18,6 +18,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextAlign
@@ -26,7 +27,6 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
-import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.repeatOnLifecycle
 import androidx.lifecycle.viewModelScope
 import androidx.lifecycle.viewmodel.compose.viewModel
@@ -46,6 +46,7 @@ import dev.rmng.watch.wear.core.ChatRow
 import dev.rmng.watch.wear.core.ChatUi
 import dev.rmng.watch.wear.core.Karaoke
 import dev.rmng.watch.wear.core.Link
+import dev.rmng.watch.wear.core.OwnAction
 import dev.rmng.watch.wear.core.SendFailure
 import dev.rmng.watch.wear.core.Words
 import dev.rmng.watch.wear.graph
@@ -53,6 +54,7 @@ import dev.rmng.watch.wear.io.Reading
 import dev.rmng.watch.wear.io.rememberVoice
 import dev.rmng.watch.wear.net.followRoute
 import dev.rmng.watch.wear.net.reason
+import dev.rmng.watch.wear.ui.motion.collectAsHeldState
 import dev.rmng.watch.wear.ui.motion.BezelHalo
 import dev.rmng.watch.wear.ui.motion.FlightLayer
 import dev.rmng.watch.wear.ui.motion.FlightStart
@@ -69,34 +71,43 @@ import dev.rmng.watch.wear.ui.theme.RmngColors
 import dev.rmng.watch.wear.ui.theme.RmngType
 import dev.rmng.watch.wear.ui.theme.lineBox
 import kotlin.coroutines.cancellation.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 class HostChatViewModel(graph: AppGraph, private val id: String) : ActionViewModel(graph) {
     private val _ui = MutableStateFlow(ChatUi())
     val ui: StateFlow<ChatUi> = _ui
 
-    /** Follows the thread while the screen is started, on the path the app is on. */
-    suspend fun run() = followRoute(
-        routes = graph.connection.routeEpoch,
-        open = { graph.api.chatEvents(id, tail = TAIL).asChatSnapshots() },
-        onItem = { s ->
-            val before = _ui.value.fresh
-            _ui.update { it.onSnapshot(s) }
-            if (graph.prefs.value.autoRead) {
-                val now = _ui.value
-                now.rows.filter { it.key in now.fresh && it.key !in before }.forEach { graph.speaker.enqueue(it.text, it.key) }
-            }
-            true
-        },
-        onFailure = { e ->
-            _ui.update { it.onFailure(e.reason()) }
-            true
-        },
-    )
+    /**
+     * Follows the thread while the screen is started, on the path the app is on. The stream is
+     * parsed, decoded and folded on [Dispatchers.Default]. Only the speech queue runs on the
+     * main thread.
+     */
+    suspend fun run() = withContext(Dispatchers.Default) {
+        followRoute(
+            routes = graph.connection.routeEpoch,
+            open = { graph.api.chatEvents(id, tail = TAIL).asChatSnapshots() },
+            onItem = { s ->
+                val before = _ui.value.fresh
+                _ui.update { it.onSnapshot(s) }
+                if (graph.prefs.value.autoRead) {
+                    val now = _ui.value
+                    val said = now.rows.filter { it.key in now.fresh && it.key !in before }
+                    if (said.isNotEmpty()) withContext(Dispatchers.Main) { said.forEach { graph.speaker.enqueue(it.text, it.key) } }
+                }
+                true
+            },
+            onFailure = { e ->
+                _ui.update { it.onFailure(e.reason()) }
+                true
+            },
+        )
+    }
 
     /** Sends [text]: its bubble shows at once. Returns the bubble's key. */
     fun send(text: String): String {
@@ -115,7 +126,7 @@ class HostChatViewModel(graph: AppGraph, private val id: String) : ActionViewMod
     private fun post(key: String, text: String) {
         viewModelScope.launch {
             try {
-                graph.api.sendChat(id, text)
+                graph.fleetBeats.owned(id, OwnAction.STARTS_RUN) { graph.api.sendChat(id, text) }
                 _ui.update { it.sent(key) }
             } catch (e: CancellationException) {
                 throw e
@@ -125,7 +136,9 @@ class HostChatViewModel(graph: AppGraph, private val id: String) : ActionViewMod
         }
     }
 
-    fun stop() = act("Stopped") { graph.api.abortChat(id) }
+    fun stop() = act("Stopped") {
+        graph.fleetBeats.owned(id, OwnAction.ENDS_RUN) { graph.api.abortChat(id) }
+    }
 
     /** Reads the newest host agent message aloud, or stops reading. */
     fun readAloud() {
@@ -161,11 +174,11 @@ class HostChatActions(
 fun HostChatScreen(id: String) {
     val graph = LocalContext.current.graph
     val vm = viewModel(key = "chat:$id") { HostChatViewModel(graph, id) }
-    val ui by vm.ui.collectAsStateWithLifecycle()
-    val notice by vm.notice.collectAsStateWithLifecycle()
-    val busy by vm.busy.collectAsStateWithLifecycle()
-    val speaking by graph.speaker.speaking.collectAsStateWithLifecycle()
-    val reading by graph.speaker.reading.collectAsStateWithLifecycle()
+    val ui by vm.ui.collectAsHeldState()
+    val notice by vm.notice.collectAsHeldState()
+    val busy by vm.busy.collectAsHeldState()
+    val speaking by graph.speaker.speaking.collectAsHeldState()
+    val reading by graph.speaker.reading.collectAsHeldState()
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     LaunchedEffect(vm, lifecycle) { lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) { vm.run() } }
     val chrome = rememberThreadChrome()
@@ -244,12 +257,14 @@ fun HostChatView(
             val statusTop = maxHeight * (68f / 456f)
             val sideGap = maxWidth * (52f / 456f)
             Box(Modifier.fillMaxSize().then(with(chrome.orb) { Modifier.under() })) {
-                ScreenScaffold(scrollState = state, timeText = {}) { _ ->
+                ScreenScaffold(scrollState = state, timeText = {}, scrollIndicator = { ListScrollIndicator(state) }) { _ ->
                     Box(Modifier.fillMaxSize().threadFade(top = statusTop + 16.dp, bottom = clearance)) {
                         TransformingLazyColumn(
                             state = state,
+                            modifier = Modifier.crownInput(follow.crown).nestedScroll(follow.input),
                             contentPadding = PaddingValues(start = sideGap, end = sideGap, top = screen.maxHeight * (110f / 456f), bottom = clearance),
                             verticalArrangement = Arrangement.spacedBy(10.dp),
+                            rotaryScrollableBehavior = rememberCrownBehavior(state),
                         ) {
                             item(key = "start") {
                                 Text(

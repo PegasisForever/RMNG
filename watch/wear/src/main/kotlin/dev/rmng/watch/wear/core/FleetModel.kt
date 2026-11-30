@@ -73,6 +73,27 @@ data class FleetGroups(val attention: Int, val working: Int, val idle: Int, val 
 }
 
 /**
+ * The first clone that needs the operator, in `attention` order: the one the complication names
+ * and opens on a tap.
+ */
+data class AttentionLead(
+    val id: String,
+    /** The clone's display title, as the fleet list shows it. */
+    val title: String,
+    /** The clone has exactly one waiting session, which a tap opens too (DeepLink.EXTRA_OPEN_WAITING). */
+    val oneWaiting: Boolean,
+) {
+    companion object {
+        /**
+         * The fleet list's first row when it needs the operator. The complication, the tile and
+         * the app's deep links all pick the clone to open here.
+         */
+        fun of(summary: WatchSummary): AttentionLead? =
+            summary.attentionClones().firstOrNull()?.let { AttentionLead(it.id, it.displayTitle, it.sessions?.waiting == 1) }
+    }
+}
+
+/**
  * What the tile and the complication show, projected from the cached summary. Equal models
  * render the same, so a changed summary that leaves this equal needs no surface update.
  */
@@ -87,9 +108,11 @@ data class GlanceModel(
     val titles: List<String>,
     /** The tile's ring and counts line: one group per clone. */
     val groups: FleetGroups = FleetGroups.EMPTY,
+    /** Null when no clone needs the operator. */
+    val lead: AttentionLead? = null,
 ) {
-    /** The part the complication shows: the attention count, and working over live clones. */
-    val complicationKey: List<Int> get() = listOf(attention, total, groups.working, live)
+    /** The part the complication shows: the groups, and the clone it names and opens. */
+    val complicationKey: List<Any?> get() = listOf(hasData, groups, lead)
 
     /** Clones that are not offline: the range of the ranged value complication. */
     val live: Int get() = groups.total - groups.offline
@@ -103,33 +126,47 @@ data class GlanceModel(
         fun of(summary: WatchSummary?): GlanceModel {
             if (summary == null) return EMPTY
             val counts = summary.counts()
+            val attention = summary.attentionClones()
             return GlanceModel(
                 hasData = true,
                 attention = counts.attention,
                 working = counts.working,
                 idle = counts.idle,
                 total = summary.clones.count { it.parent == null },
-                titles = summary.attentionClones().take(MAX_TITLES).map { Format.clip(it.displayTitle, TITLE_CHARS) },
+                titles = attention.take(MAX_TITLES).map { Format.clip(it.displayTitle, TITLE_CHARS) },
                 groups = FleetModel.groups(summary),
+                lead = AttentionLead.of(summary),
             )
         }
     }
 }
 
-/** How a change of the [GlanceModel] reaches the complication. */
+/**
+ * How a change of the [GlanceModel] reaches the complication. The complications guide asks for
+ * one push per 5 minutes on average, so only a change in who needs the operator goes out at once.
+ */
 enum class ComplicationPush {
     NONE,
 
-    /** At once: the attention count, or whether there is a summary at all, changed. */
+    /**
+     * At once: whether there is a summary at all, the attention count, or the first clone that
+     * needs the operator changed.
+     */
     NOW,
 
-    /** Within the once a minute limit: only the working arc changed. */
+    /**
+     * Within the limit of one push per 5 minutes: only the working, idle and offline split, or
+     * the first clone's title or waiting session, changed.
+     */
     LIMITED,
     ;
 
     companion object {
         fun of(before: GlanceModel?, after: GlanceModel): ComplicationPush = when {
-            before == null || after.hasData != before.hasData || after.attention != before.attention -> NOW
+            before == null ||
+                after.hasData != before.hasData ||
+                after.groups.attention != before.groups.attention ||
+                after.lead?.id != before.lead?.id -> NOW
             after.complicationKey != before.complicationKey -> LIMITED
             else -> NONE
         }

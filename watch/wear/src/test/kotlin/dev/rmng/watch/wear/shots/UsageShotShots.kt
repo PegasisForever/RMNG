@@ -55,13 +55,13 @@ class UsageShotShots {
 
     @Test fun screenshotBlursUp() {
         var ui by mutableStateOf(ShotUi(loading = true))
-        rule.setContent { Watch { ScreenshotView("we-142", ui, onRefresh = {}) } }
+        rule.setContent { Watch { ScreenshotView("we-142", ui, onRefresh = {}, onOpenOnPhone = {}) } }
         rule.frames("shot-loading", 16, 500)
-        ui = ShotUi(desktop(dark = false))
+        ui = ShotUi(shotDesktop(dark = false))
         rule.frames("shot-arrive", 16, 90, 180, 300, 600)
         ui = ui.copy(loading = true)
         rule.frames("shot-refresh", 300)
-        ui = ShotUi(desktop(dark = true))
+        ui = ShotUi(shotDesktop(dark = true))
         rule.frames("shot-replace", 120, 260, 600)
     }
 
@@ -69,29 +69,29 @@ class UsageShotShots {
         rule.setContent { Watch { ScreenshotView("we-142", ShotUi(error = "HTTP 502: no display"), onRefresh = {}) } }
         rule.frames("shot-error", 300)
     }
+}
 
-    /** A made up clone desktop: a wallpaper, a terminal and an editor window. */
-    private fun desktop(dark: Boolean): ImageBitmap {
-        val b = Bitmap.createBitmap(912, 570, Bitmap.Config.ARGB_8888)
-        val c = Canvas(b)
-        val p = Paint(Paint.ANTI_ALIAS_FLAG)
-        p.shader = android.graphics.LinearGradient(0f, 0f, 912f, 570f, if (dark) 0xFF1E293B.toInt() else 0xFF2563EB.toInt(), if (dark) 0xFF0F172A.toInt() else 0xFF7C3AED.toInt(), android.graphics.Shader.TileMode.CLAMP)
-        c.drawRect(0f, 0f, 912f, 570f, p)
-        p.shader = null
-        p.color = 0xFF111827.toInt()
-        c.drawRoundRect(RectF(40f, 60f, 470f, 420f), 14f, 14f, p)
-        p.color = 0xFF374151.toInt()
-        c.drawRoundRect(RectF(40f, 60f, 470f, 92f), 14f, 14f, p)
-        p.color = 0xFF4ADE80.toInt()
-        for (i in 0 until 9) c.drawRect(60f, 110f + i * 32f, 60f + 120f + (i * 53 % 230), 124f + i * 32f, p)
-        p.color = 0xFFF9FAFB.toInt()
-        c.drawRoundRect(RectF(400f, 150f, 870f, 520f), 14f, 14f, p)
-        p.color = 0xFFE5E7EB.toInt()
-        c.drawRoundRect(RectF(400f, 150f, 870f, 182f), 14f, 14f, p)
-        p.color = if (dark) 0xFFF43F5E.toInt() else 0xFF3B82F6.toInt()
-        for (i in 0 until 8) c.drawRect(430f, 205f + i * 36f, 430f + 160f + (i * 71 % 230), 219f + i * 36f, p)
-        p.color = 0xCC000000.toInt()
-        c.drawRect(0f, 540f, 912f, 570f, p)
-        return b.asImageBitmap()
-    }
+/** A made up clone desktop: a wallpaper, a terminal and an editor window. */
+internal fun shotDesktop(dark: Boolean): ImageBitmap {
+    val b = Bitmap.createBitmap(912, 570, Bitmap.Config.ARGB_8888)
+    val c = Canvas(b)
+    val p = Paint(Paint.ANTI_ALIAS_FLAG)
+    p.shader = android.graphics.LinearGradient(0f, 0f, 912f, 570f, if (dark) 0xFF1E293B.toInt() else 0xFF2563EB.toInt(), if (dark) 0xFF0F172A.toInt() else 0xFF7C3AED.toInt(), android.graphics.Shader.TileMode.CLAMP)
+    c.drawRect(0f, 0f, 912f, 570f, p)
+    p.shader = null
+    p.color = 0xFF111827.toInt()
+    c.drawRoundRect(RectF(40f, 60f, 470f, 420f), 14f, 14f, p)
+    p.color = 0xFF374151.toInt()
+    c.drawRoundRect(RectF(40f, 60f, 470f, 92f), 14f, 14f, p)
+    p.color = 0xFF4ADE80.toInt()
+    for (i in 0 until 9) c.drawRect(60f, 110f + i * 32f, 60f + 120f + (i * 53 % 230), 124f + i * 32f, p)
+    p.color = 0xFFF9FAFB.toInt()
+    c.drawRoundRect(RectF(400f, 150f, 870f, 520f), 14f, 14f, p)
+    p.color = 0xFFE5E7EB.toInt()
+    c.drawRoundRect(RectF(400f, 150f, 870f, 182f), 14f, 14f, p)
+    p.color = if (dark) 0xFFF43F5E.toInt() else 0xFF3B82F6.toInt()
+    for (i in 0 until 8) c.drawRect(430f, 205f + i * 36f, 430f + 160f + (i * 71 % 230), 219f + i * 36f, p)
+    p.color = 0xCC000000.toInt()
+    c.drawRect(0f, 540f, 912f, 570f, p)
+    return b.asImageBitmap()
 }

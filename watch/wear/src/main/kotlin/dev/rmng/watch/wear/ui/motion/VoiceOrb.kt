@@ -63,7 +63,8 @@ enum class OrbMode {
  * that leave it while it listens.
  *
  * It draws centered in its bounds at [radius]. [presence] (0 to 1, read at draw time) fades
- * the life in: the overlay raises it as the Speak button lands as this circle.
+ * the life in: the overlay raises it as the Speak button lands as this circle. In ambient
+ * ([Ambient]) it is a still ring in the tint.
  */
 @Composable
 fun VoiceOrb(
@@ -79,10 +80,16 @@ fun VoiceOrb(
     val listening by animateFloatAsState(if (mode == OrbMode.LISTENING) 1f else 0f, motion.settle(), label = "orb listening")
     val missed by animateFloatAsState(if (mode == OrbMode.MISSED) 1f else 0f, motion.settle(), label = "orb missed")
     val blob = remember { Path() }
+    val ambient = LocalAmbient.current
     KeepTicking(clock)
     Canvas(modifier.clearAndSetSemantics { }) {
         val c = Offset(size.width / 2f, size.height / 2f)
         val pres = presence().coerceIn(0f, 1f)
+        if (ambient.dim >= 1f) {
+            val line = AMBIENT_ARC.toPx()
+            drawCircle(tint.mid, radius = radius.toPx() - line / 2f, center = c, style = Stroke(width = line), alpha = pres)
+            return@Canvas
+        }
         val lv = (level().coerceIn(0f, 1f) * listening)
         val t = clock.millis
         // Voice.dc.html .level: 1.0 to 1.2. Missed shrinks to 82%.

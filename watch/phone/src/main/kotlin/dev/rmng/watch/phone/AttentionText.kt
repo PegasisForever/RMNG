@@ -14,8 +14,17 @@ object AttentionText {
     /** The person name of status lines (sent, failed) in a notification. */
     const val RMNG = "RMNG"
 
+    /**
+     * The first reply choice. A Pixel Watch double pinch sends the first Smart Reply of an
+     * alerting notification, so the first choice only marks the clone seen and sends no text.
+     */
+    const val SEEN_CHOICE = "Mark seen"
+
     /** The reply choices offered on the phone and the watch. */
-    val CHOICES = listOf("continue", "yes", "stop")
+    val CHOICES = listOf(SEEN_CHOICE, "continue", "yes", "stop")
+
+    /** Whether a reply is [SEEN_CHOICE], picked or typed, which marks the clone seen instead of sending. */
+    fun marksSeen(reply: String?): Boolean = reply?.trim().equals(SEEN_CHOICE, ignoreCase = true)
 
     /** The notification tag of a clone's attention notification. */
     fun tag(clone: String): String = "clone:$clone"
@@ -47,8 +56,14 @@ object AttentionText {
         ReplyTarget.HostAgent -> "Sent to the host agent"
     }
 
-    /** "Not sent: HTTP 409 ..." and the like. [what] is "Not sent", "Not marked seen", "Not muted". */
+    /**
+     * "Not sent: HTTP 409 ..." and the like. [what] is "Not sent", "Not marked seen", "Not muted"
+     * or [NOT_OPENED].
+     */
     fun failed(what: String, error: Throwable): String = "$what: ${reason(error)}"
+
+    /** The [failed] prefix of Open on watch. */
+    const val NOT_OPENED = "Not opened on the watch"
 
     /** The failure of a reply whose time ran out during the send: the server may have the text. */
     const val MAYBE_NOT_SENT = "May not have been sent"

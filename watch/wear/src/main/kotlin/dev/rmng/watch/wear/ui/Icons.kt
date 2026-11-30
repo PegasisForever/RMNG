@@ -54,6 +54,9 @@ object Icons {
     /** Voice.dc.html's Send now: an arrow, stroked 2.5. */
     val ArrowLine = stroke("ArrowLine", "M5,12h12M12,6l6,6 -6,6", 2.5f)
 
+    /** Open on phone: an arrow going into a phone through its open side, stroked 2. */
+    val Phone = stroke("Phone", "M8,7.5V5a2,2 0 0 1 2,-2h7a2,2 0 0 1 2,2v14a2,2 0 0 1 -2,2h-7a2,2 0 0 1 -2,-2v-2.5M3,12h9.5M9.5,9l3,3 -3,3", 2f)
+
     /** Session.dc.html's Interrupt: a rounded square. */
     val Halt = icon("Halt", "M9,6h6a3,3 0 0 1 3,3v6a3,3 0 0 1 -3,3h-6a3,3 0 0 1 -3,-3v-6a3,3 0 0 1 3,-3z")
 

@@ -12,7 +12,9 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class AttentionTextTest {
@@ -21,6 +23,16 @@ class AttentionTextTest {
         val e = AttentionEvent(id = "pega-we-150", title = "Add retry to the invoice webhook", at = 1, lastSaid = "  Done. The PR is open.\n")
         assertEquals("Add retry to the invoice webhook stopped working", AttentionText.title(e))
         assertEquals("Done. The PR is open.", AttentionText.body(e))
+    }
+
+    @Test
+    fun theFirstChoiceOnlyMarksSeen() {
+        assertEquals(listOf("Mark seen", "continue", "yes", "stop"), AttentionText.CHOICES)
+        assertTrue(AttentionText.marksSeen(AttentionText.CHOICES.first()))
+        assertTrue("typed or spoken", AttentionText.marksSeen(" mark seen "))
+        for (text in listOf(null, "", "continue", "yes", "stop", "mark seen and continue")) {
+            assertFalse(text.toString(), AttentionText.marksSeen(text))
+        }
     }
 
     @Test

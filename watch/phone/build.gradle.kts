@@ -18,8 +18,8 @@ android {
         applicationId = "dev.rmng.watch"
         minSdk = 31
         targetSdk = 37
-        versionCode = 1
-        versionName = "0.1.0"
+        versionCode = 2
+        versionName = "0.2.0"
     }
 
     signingConfigs {
@@ -36,7 +36,9 @@ android {
             signingConfig = signingConfigs.getByName("debug")
         }
         release {
-            isMinifyEnabled = false
+            isMinifyEnabled = true
+            isShrinkResources = true
+            proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
             signingConfig = signingConfigs.getByName("debug")
         }
     }
@@ -88,6 +90,8 @@ dependencies {
     implementation(libs.androidx.lifecycle.service)
     implementation(libs.kotlinx.coroutines.android)
     implementation(libs.kotlinx.coroutines.play.services)
+    // Installs the libraries' Baseline Profiles on a sideloaded release build.
+    implementation(libs.androidx.profileinstaller)
 
     implementation(platform(libs.compose.bom))
     implementation(libs.compose.ui)
@@ -96,9 +100,16 @@ dependencies {
     debugImplementation(libs.compose.ui.tooling)
 
     implementation(libs.play.services.wearable)
+    // "Open on watch" on the attention notification starts the watch app from the phone.
+    implementation(libs.wear.remote.interactions)
+    // The home screen widget.
+    implementation(libs.glance.appwidget)
 
     testImplementation(libs.junit)
     testImplementation(libs.kotlinx.coroutines.test)
+    // The notification actions' tests answer the receiver's calls with a fake control server.
+    testImplementation(libs.okhttp.mockwebserver)
+    testImplementation(libs.glance.appwidget.testing)
 
     // Screenshot tests: Compose on Robolectric, captured with Roborazzi. The version catalog in
     // watch/gradle is shared with the other modules, so these coordinates live here.

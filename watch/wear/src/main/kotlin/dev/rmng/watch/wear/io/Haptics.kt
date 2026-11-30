@@ -1,48 +1,80 @@
 package dev.rmng.watch.wear.io
 
 import android.content.Context
+import android.os.Build
 import android.os.VibrationEffect
+import android.os.Vibrator
 import android.os.VibratorManager
+import android.util.Log
 
-/** Predefined vibrations, off when the haptics setting is off. */
-class Haptics(context: Context, private val enabled: () -> Boolean) {
-    private val vibrator = context.applicationContext.getSystemService(VibratorManager::class.java).defaultVibrator
+/**
+ * Plays the app's haptics ([Haptic]) while the Haptics setting is on. [enabled] is asked once per
+ * haptic, before anything else.
+ */
+class Haptics private constructor(private val enabled: () -> Boolean, private val output: (Haptic) -> Unit) {
+    constructor(context: Context, enabled: () -> Boolean) : this(enabled, VibratorOutput(context)::play)
 
-    /** A message or key press went out, or a primary action was pressed. */
-    fun click() = play(VibrationEffect.EFFECT_CLICK)
-
-    /** A light detent: a toggle, a chip, a crown step. */
-    fun tick() = play(VibrationEffect.EFFECT_TICK)
-
-    /** A clone wants the operator, while the app is open. */
-    fun doubleClick() = play(VibrationEffect.EFFECT_DOUBLE_CLICK)
-
-    /** An action failed. */
-    fun heavy() = play(VibrationEffect.EFFECT_HEAVY_CLICK)
-
-    /**
-     * A message was delivered: a soft tick, then a firm click 70 ms later. Falls back to a click
-     * where the vibrator has no composition primitives.
-     */
-    fun confirm() {
-        if (!enabled() || !vibrator.hasVibrator()) return
-        if (vibrator.areAllPrimitivesSupported(VibrationEffect.Composition.PRIMITIVE_TICK, VibrationEffect.Composition.PRIMITIVE_CLICK)) {
-            vibrator.vibrate(
-                VibrationEffect.startComposition()
-                    .addPrimitive(VibrationEffect.Composition.PRIMITIVE_TICK, 0.6f)
-                    .addPrimitive(VibrationEffect.Composition.PRIMITIVE_CLICK, 1f, CONFIRM_GAP_MS)
-                    .compose(),
-            )
-        } else {
-            vibrator.vibrate(VibrationEffect.createPredefined(VibrationEffect.EFFECT_CLICK))
-        }
+    fun play(haptic: Haptic) {
+        if (enabled()) output(haptic)
     }
 
-    private fun play(effect: Int) {
-        if (enabled() && vibrator.hasVibrator()) vibrator.vibrate(VibrationEffect.createPredefined(effect))
+    companion object {
+        /** Haptics that hand each haptic to [output] instead of the vibrator, for tests. */
+        internal fun recording(enabled: () -> Boolean, output: (Haptic) -> Unit) = Haptics(enabled, output)
+    }
+}
+
+/**
+ * The watch's vibrator. On creation it asks which primitives the vibrator supports
+ * (Vibrator.areAllPrimitivesSupported, for each design's set), builds each haptic's effect once,
+ * and logs what it found under [TAG]: `adb logcat -s RmngHaptics`.
+ */
+private class VibratorOutput(context: Context) {
+    private val vibrator: Vibrator = context.applicationContext.getSystemService(VibratorManager::class.java).defaultVibrator
+    private val present = vibrator.hasVibrator()
+    private val plays: Map<Haptic, HapticPlay> =
+        Haptic.entries.associateWith { h -> h.design.choose { set -> vibrator.areAllPrimitivesSupported(*set.map { it.id }.toIntArray()) } }
+    private val effects: Map<Haptic, VibrationEffect> = plays.mapValues { (_, play) -> play.effect() }
+
+    init {
+        Log.i(TAG, report())
+    }
+
+    fun play(haptic: Haptic) {
+        if (present) vibrator.vibrate(effects.getValue(haptic))
+    }
+
+    /** The vibrator's support and each haptic's play, on one line. */
+    private fun report(): String = try {
+        val primitives = Primitive.entries.map { p ->
+            if (vibrator.areAllPrimitivesSupported(p.id)) "$p ${vibrator.getPrimitiveDurations(p.id).single()}ms" else "$p no"
+        }
+        val support = vibrator.areEffectsSupported(*Predefined.entries.map { it.id }.toIntArray())
+        val predefined = Predefined.entries.mapIndexed { i, e ->
+            val s = when (support[i]) {
+                Vibrator.VIBRATION_EFFECT_SUPPORT_YES -> "yes"
+                Vibrator.VIBRATION_EFFECT_SUPPORT_NO -> "no"
+                else -> "unknown"
+            }
+            "$e $s"
+        }
+        val envelope = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.BAKLAVA) vibrator.areEnvelopeEffectsSupported().toString() else "n/a"
+        "vibrator ${if (present) "present" else "absent"}, amplitude control ${vibrator.hasAmplitudeControl()}, envelope effects $envelope" +
+            " | primitives: ${primitives.joinToString()}" +
+            " | predefined: ${predefined.joinToString()}" +
+            " | plays: ${plays.entries.joinToString { (h, p) -> "$h = $p" }}"
+    } catch (e: RuntimeException) {
+        "plays: ${plays.entries.joinToString { (h, p) -> "$h = $p" }} | support query failed: $e"
     }
 
     private companion object {
-        const val CONFIRM_GAP_MS = 70
+        const val TAG = "RmngHaptics"
     }
+}
+
+private fun HapticPlay.effect(): VibrationEffect = when (this) {
+    is HapticPlay.Effect -> VibrationEffect.createPredefined(effect.id)
+    is HapticPlay.Composed -> VibrationEffect.startComposition().apply {
+        pulses.forEach { addPrimitive(it.primitive.id, it.scale, it.delayMs) }
+    }.compose()
 }

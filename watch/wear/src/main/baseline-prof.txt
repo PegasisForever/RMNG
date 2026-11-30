@@ -1,0 +1,9 @@
+# Marks all app code and the Wear Compose rotary code for ahead-of-time compilation. A profile
+# captured on the watch (adb shell pm dump-profiles --dump-classes-and-methods) can replace
+# these wildcards.
+HSPLdev/rmng/watch/wear/**->**(**)**
+Ldev/rmng/watch/wear/**;
+HSPLdev/rmng/watch/shared/**->**(**)**
+Ldev/rmng/watch/shared/**;
+HSPLandroidx/wear/compose/foundation/rotary/**->**(**)**
+Landroidx/wear/compose/foundation/rotary/**;

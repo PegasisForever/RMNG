@@ -1,6 +1,7 @@
 package dev.rmng.watch.wear.ui
 
 import android.graphics.Bitmap
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
@@ -10,9 +11,12 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.toPixelMap
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.test.assertCountEquals
+import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasScrollToIndexAction
 import androidx.compose.ui.test.junit4.v2.createComposeRule
@@ -20,6 +24,7 @@ import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performTouchInput
@@ -38,9 +43,12 @@ import dev.rmng.watch.wear.net.LinkStatus
 import dev.rmng.watch.wear.shots.Screens
 import dev.rmng.watch.wear.shots.ShotData
 import dev.rmng.watch.wear.shots.Watch
+import dev.rmng.watch.wear.ui.motion.ExpandOrigin
 import dev.rmng.watch.wear.ui.motion.HapticChoreographer
 import dev.rmng.watch.wear.ui.motion.LocalHaptics
+import dev.rmng.watch.wear.ui.motion.coveredBy
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -140,5 +148,33 @@ class ScreenBehaviorTest {
     /** Covered, the fleet gives up the buzz claim, and FleetRepository plays it: the ring must not too. */
     @Test fun aCoveredRingLeavesTheAttentionBuzzToTheRepository() {
         assertEquals(0, fleetBuzzes(covered = true))
+    }
+
+    /** How red the middle of a red screen under an overlay at [cover] draws, 0 to 1, over black. */
+    private fun redUnder(cover: Float): Float {
+        val origin = ExpandOrigin()
+        rule.setContent {
+            Box(Modifier.fillMaxSize().background(Color.Black)) {
+                Box(Modifier.fillMaxSize().coveredBy(origin).background(Color.Red))
+            }
+        }
+        rule.runOnIdle { origin.cover = cover }
+        val image = rule.onRoot().captureToImage()
+        return image.toPixelMap()[image.width / 2, image.height / 2].red
+    }
+
+    /** From API 36 a screen under an opaque overlay draws nothing, and the first back frame shows it again. */
+    @Test fun aHiddenScreenDrawsNothingFromApi36() {
+        assertEquals(0f, redUnder(1f), 0.01f)
+    }
+
+    @Test fun aScreenDrawsAgainAsTheCoverLowers() {
+        assertTrue(redUnder(0.99f) > 0.4f)
+    }
+
+    /** On API 35 the swipe to dismiss slides the overlay off at full cover: the screen under it stays drawn. */
+    @Config(sdk = [35])
+    @Test fun aHiddenScreenStillDrawsOnApi35() {
+        assertEquals(0.45f, redUnder(1f), 0.02f)
     }
 }

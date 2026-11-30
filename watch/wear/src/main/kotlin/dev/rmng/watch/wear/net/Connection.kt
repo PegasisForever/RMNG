@@ -40,9 +40,9 @@ sealed interface LinkStatus {
 /**
  * Picks the transport for each call from the transport setting (Auto, Phone relay, Direct):
  * the relay through the phone companion when it is a reachable node, else straight to the
- * server URL over Wi-Fi. Requests Wi-Fi only between [resume] and [pause], which the activity
- * calls as it starts and stops: a call made outside that window (a view model finishing a
- * send) goes over the default network.
+ * server URL over Wi-Fi. Requests Wi-Fi only while some activity holds it between [resume] and
+ * [pause], which each activity calls as it starts and stops: a call made outside that window
+ * (a view model finishing a send) goes over the default network.
  */
 class Connection internal constructor(
     private val loadPrefs: suspend () -> WearPrefs,
@@ -76,9 +76,12 @@ class Connection internal constructor(
     private var route: Any? = null
 
     private var phone: PhoneNode? = null
-    private var phoneCheckedAt = 0L
-    private var relay: Pair<String, RelayTransport>? = null
-    private var direct: Triple<String, Network?, HttpTransport>? = null
+
+    // Written outside the mutex by [reset], [pause] and [phoneFailed], and read under it by
+    // event streams that run on Dispatchers.Default.
+    @Volatile private var phoneCheckedAt = 0L
+    @Volatile private var relay: Pair<String, RelayTransport>? = null
+    @Volatile private var direct: Triple<String, Network?, HttpTransport>? = null
 
     /**
      * The route the newest [pick] chose. A Direct call whose Wi-Fi wait ends after a newer pick
@@ -156,13 +159,25 @@ class Connection internal constructor(
         direct = null
     }
 
-    /** The app came to the foreground: Direct calls may request Wi-Fi. */
+    /** Activities between [resume] and [pause]. */
+    private var holds = 0
+
+    /** An activity came to the foreground: Direct calls may request Wi-Fi. */
+    @Synchronized
     fun resume() {
+        holds++
         wifi.allow(true)
     }
 
-    /** The app left the foreground: drop the Wi-Fi request and make no new one. */
+    /**
+     * An activity left the foreground. Once none holds it, drop the Wi-Fi request and make no
+     * new one. A start of one activity over another comes before the other's stop, so counting
+     * keeps Wi-Fi for the one on top.
+     */
+    @Synchronized
     fun pause() {
+        holds = (holds - 1).coerceAtLeast(0)
+        if (holds > 0) return
         wifi.allow(false)
         direct = null
     }

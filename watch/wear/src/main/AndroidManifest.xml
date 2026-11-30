@@ -1,5 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
-<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
 
     <uses-feature android:name="android.hardware.type.watch" />
 
@@ -12,6 +13,15 @@
     <!-- The voice orb listens through the in-app SpeechRecognizer. Runtime permission. -->
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
+    <!-- The Live Update while an agent works on a reply sent from the watch. Runtime
+         permission, asked at the first send. -->
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <!-- Lets that notification ask to be promoted. Not a runtime permission. -->
+    <uses-permission android:name="android.permission.POST_PROMOTED_NOTIFICATIONS" />
+    <!-- Watch Face Push: Settings installs the bundled RMNG watch face. -->
+    <uses-permission android:name="com.google.wear.permission.PUSH_WATCH_FACES" />
+    <!-- Sets the pushed face as the watch face, once. Runtime permission. -->
+    <uses-permission android:name="com.google.wear.permission.SET_PUSHED_WATCH_FACE_AS_ACTIVE" />
 
     <queries>
         <!-- TextToSpeech binds the engine through this intent from targetSdk 30. -->
@@ -35,20 +45,78 @@
         android:supportsRtl="true"
         android:theme="@android:style/Theme.DeviceDefault">
 
+        <!-- The Watch Face Push library asks for the watch's wear-sdk library. Not required, so
+             the app still installs on Wear OS 5 (API 34 and 35), where FacePush hides its
+             entry. -->
+        <uses-library
+            android:name="wear-sdk"
+            android:required="false"
+            tools:replace="android:required" />
+
         <!-- The app works without the phone: it falls back to direct Wi-Fi. -->
         <meta-data
             android:name="com.google.android.wearable.standalone"
             android:value="true" />
 
+        <!-- singleTask: one instance in one task. A deep link from the tile, the complication,
+             the watch face, the phone, the Continue screen or a Live Update reaches it through
+             onNewIntent and clears anything above it, such as the system keyboard. DeepLink's
+             intents need no task flags. -->
         <activity
             android:name=".MainActivity"
             android:exported="true"
+            android:launchMode="singleTask"
             android:taskAffinity="">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
+            <!-- The phone's "Open on watch": a remote intent to rmng-watch://clone/<clone id>,
+                 which must be VIEW and BROWSABLE. CloneLink in :shared builds and reads it. -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data
+                    android:host="clone"
+                    android:scheme="rmng-watch" />
+            </intent-filter>
         </activity>
+
+        <!-- The RMNG watch face's tap target: a Launch names a component only. DeepLink.target
+             reads a launch through this alias as "open the first clone that needs you". It
+             takes MainActivity's launch mode. -->
+        <activity-alias
+            android:name=".AttentionLauncher"
+            android:exported="true"
+            android:targetActivity=".MainActivity" />
+
+        <!-- An app update does not update a pushed face: this re-pushes a newer bundled one. -->
+        <receiver
+            android:name=".face.FaceUpdateReceiver"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+            </intent-filter>
+        </receiver>
+
+        <!-- The tile's Continue. A tile LaunchAction starts only an exported activity with no
+             permission. It sends only the fixed reply "continue", after a countdown the
+             operator sees and can undo, and only for a launch that carries the install's
+             ContinueKey, which only the tile has. The tile's launch carries the clone only as
+             an extra, so a later tap can bring this screen's task back: singleTop hands that
+             tap to onNewIntent instead of dropping it. -->
+        <activity
+            android:name=".tile.QuickSendActivity"
+            android:excludeFromRecents="true"
+            android:exported="true"
+            android:launchMode="singleTop"
+            android:taskAffinity="" />
+
+        <!-- A Live Update's Unpin action and delete intent, and the alarm that ends a run. -->
+        <receiver
+            android:name=".io.LiveUpdateReceiver"
+            android:exported="false" />
 
         <!-- The phone's /rmng/config and /rmng/summary data items. -->
         <service
@@ -87,13 +155,20 @@
             <intent-filter>
                 <action android:name="android.support.wearable.complications.ACTION_COMPLICATION_UPDATE_REQUEST" />
             </intent-filter>
+            <!-- AttentionComplication.TYPES. -->
             <meta-data
                 android:name="android.support.wearable.complications.SUPPORTED_TYPES"
-                android:value="SHORT_TEXT,RANGED_VALUE" />
-            <!-- Push only: the app requests an update when the count changes. -->
+                android:value="SHORT_TEXT,RANGED_VALUE,WEIGHTED_ELEMENTS,LONG_TEXT" />
+            <!-- Push only: SurfaceUpdater requests an update when what it shows changes. -->
             <meta-data
                 android:name="android.support.wearable.complications.UPDATE_PERIOD_SECONDS"
                 android:value="0" />
+            <!-- The RMNG watch face may show this complication before it holds
+                 RECEIVE_COMPLICATION_DATA, so its default slot fills when the face first shows.
+                 Untested on a device. -->
+            <meta-data
+                android:name="android.support.wearable.complications.SAFE_WATCH_FACES"
+                android:value="dev.rmng.watch.watchfacepush.fleet" />
         </service>
     </application>
 </manifest>

@@ -1,0 +1,67 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The widget picker's preview ring: a sample fleet of ten, drawn as RingBitmap draws it. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="100dp"
+    android:height="100dp"
+    android:viewportWidth="100"
+    android:viewportHeight="100">
+    <path
+        android:pathData="M94.54,50 A44.54,44.54 0 1,1 5.46,50 A44.54,44.54 0 1,1 94.54,50"
+        android:strokeWidth="7"
+        android:strokeColor="@color/rmng_track" />
+    <path
+        android:pathData="M55.245,5.77 A44.54,44.54 0 0,1 71.754,11.134"
+        android:strokeWidth="8.96"
+        android:strokeLineCap="round"
+        android:strokeColor="@color/rmng_attn" />
+    <path
+        android:pathData="M80.241,17.3 A44.54,44.54 0 0,1 90.444,31.344"
+        android:strokeWidth="8.96"
+        android:strokeLineCap="round"
+        android:strokeColor="@color/rmng_attn" />
+    <path
+        android:pathData="M93.485,40.362 A44.54,44.54 0 0,1 93.485,59.638"
+        android:strokeWidth="7"
+        android:strokeLineCap="round"
+        android:strokeColor="@color/rmng_work" />
+    <path
+        android:pathData="M90.845,67.762 A44.54,44.54 0 0,1 79.514,83.357"
+        android:strokeWidth="7"
+        android:strokeLineCap="round"
+        android:strokeColor="@color/rmng_work" />
+    <path
+        android:pathData="M72.604,88.378 A44.54,44.54 0 0,1 54.271,94.335"
+        android:strokeWidth="7"
+        android:strokeLineCap="round"
+        android:strokeColor="@color/rmng_work" />
+    <path
+        android:pathData="M45.729,94.335 A44.54,44.54 0 0,1 27.396,88.378"
+        android:strokeWidth="7"
+        android:strokeLineCap="round"
+        android:strokeColor="@color/rmng_work" />
+    <path
+        android:pathData="M20.486,83.357 A44.54,44.54 0 0,1 9.155,67.762"
+        android:strokeWidth="7"
+        android:strokeLineCap="round"
+        android:strokeColor="@color/rmng_idle" />
+    <path
+        android:pathData="M6.515,59.638 A44.54,44.54 0 0,1 6.515,40.362"
+        android:strokeWidth="7"
+        android:strokeLineCap="round"
+        android:strokeColor="@color/rmng_idle" />
+    <path
+        android:pathData="M11.851,33.41 A41.6,41.6 0 0,1 22.434,18.845"
+        android:strokeWidth="1.12"
+        android:strokeLineCap="round"
+        android:strokeColor="@color/rmng_wait" />
+    <path
+        android:pathData="M6.459,31.066 A47.48,47.48 0 0,1 18.537,14.441"
+        android:strokeWidth="1.12"
+        android:strokeLineCap="round"
+        android:strokeColor="@color/rmng_wait" />
+    <path
+        android:pathData="M27.396,11.622 A44.54,44.54 0 0,1 45.729,5.665"
+        android:strokeWidth="7"
+        android:strokeLineCap="round"
+        android:strokeColor="@color/rmng_off" />
+</vector>

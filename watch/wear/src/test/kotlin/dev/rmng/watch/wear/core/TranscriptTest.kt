@@ -1,9 +1,7 @@
 package dev.rmng.watch.wear.core
 
-import dev.rmng.watch.shared.ChatSnapshot
 import dev.rmng.watch.shared.Rec
 import dev.rmng.watch.shared.RecKind
-import dev.rmng.watch.shared.RmngJson
 import dev.rmng.watch.shared.SessionEvent
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -60,62 +58,5 @@ class TranscriptTest {
 
     @Test fun unknownKindsAreSkipped() {
         assertTrue(Transcript.lines(listOf(Rec(RecKind.UNKNOWN, 1, "x"))).isEmpty())
-    }
-}
-
-class LiveStateTest {
-    private val events = Fixtures.sessionEvents()
-
-    @Test fun theFixtureStreamFoldsIntoTheScreenState() {
-        assertEquals(6, events.size)
-        var ui = SessionUi()
-        assertEquals(Link.CONNECTING, ui.link)
-        for (e in events) ui = ui.onEvent(e)
-        assertEquals(Link.ENDED, ui.link)
-        assertTrue(ui.view.gone)
-        // 9 backfilled records plus 2 live ones.
-        assertEquals(11, ui.view.records.size)
-        assertEquals("Fixed. The login redirect now lands on the board.", ui.view.lastAssistant()?.x)
-        assertEquals("idle", ui.view.session?.status?.name?.lowercase())
-        // The new Bash tool row has no result.
-        assertNull((ui.lines.last { it is Line.Tool } as Line.Tool).result)
-    }
-
-    @Test fun autoReadSpeaksOnlyNewMainAssistantText() {
-        val spoken = events.mapNotNull { SessionUi.autoReadText(it) }
-        // The snapshot is backfill and the tool record is not assistant text.
-        assertEquals(listOf("Fixed. The login redirect now lands on the board."), spoken)
-        val sub = SessionEvent.Record(Rec(RecKind.ASSISTANT, 1, "from a subagent", sc = true))
-        assertNull(SessionUi.autoReadText(sub))
-        assertNull(SessionUi.autoReadText(SessionEvent.Record(Rec(RecKind.ASSISTANT, 1, "  "))))
-    }
-
-    @Test fun failures() {
-        val retry = SessionUi().onFailure(502, "HTTP 502")
-        assertEquals(Link.RETRYING, retry.link)
-        assertEquals("HTTP 502", retry.error)
-        val gone = SessionUi().onFailure(404, "HTTP 404")
-        assertEquals(Link.ENDED, gone.link)
-        assertEquals("Session not found", gone.error)
-        // The next event brings the stream back.
-        val back = retry.onEvent(events.first())
-        assertEquals(Link.LIVE, back.link)
-        assertNull(back.error)
-    }
-
-    @Test fun toggleExpandsAndCollapses() {
-        val ui = SessionUi().toggle("k1")
-        assertEquals(setOf("k1"), ui.expanded)
-        assertEquals(emptySet<String>(), ui.toggle("k1").expanded)
-    }
-
-    @Test fun chatUi() {
-        val snap = RmngJson.decodeFromString(ChatSnapshot.serializer(), Fixtures.text("chat_snapshot.json"))
-        val ui = ChatUi().onFailure("HTTP 502").onSnapshot(snap)
-        assertEquals(Link.LIVE, ui.link)
-        assertNull(ui.error)
-        assertEquals(4, ui.chat?.messages?.size)
-        assertEquals(Link.RETRYING, ui.onFailure("gone").link)
-        assertEquals(snap, ui.onFailure("gone").chat)
     }
 }

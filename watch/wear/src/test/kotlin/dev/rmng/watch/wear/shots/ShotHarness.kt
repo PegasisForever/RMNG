@@ -5,10 +5,13 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.ui.test.junit4.ComposeContentTestRule
 import androidx.compose.ui.test.onRoot
+import androidx.wear.compose.foundation.AmbientModeManager
+import androidx.wear.compose.foundation.LocalAmbientModeManager
 import androidx.wear.compose.material3.AppScaffold
 import androidx.wear.compose.material3.TimeSource
 import com.github.takahirom.roborazzi.RoborazziOptions
 import com.github.takahirom.roborazzi.captureRoboImage
+import com.github.takahirom.roborazzi.captureScreenRoboImage
 import dev.rmng.watch.shared.AccountRow
 import dev.rmng.watch.shared.CloneRow
 import dev.rmng.watch.shared.CloneState
@@ -18,6 +21,7 @@ import dev.rmng.watch.shared.SessionCounts
 import dev.rmng.watch.shared.WatchSummary
 import dev.rmng.watch.wear.ui.LocalTimeSource
 import dev.rmng.watch.wear.ui.RmngTimeText
+import dev.rmng.watch.wear.ui.motion.AmbientHost
 import dev.rmng.watch.wear.ui.theme.RmngTheme
 
 /** Robolectric qualifiers for the two round screens: 454 px (45 mm) and 408 px (41 mm). */
@@ -33,12 +37,20 @@ private object FixedTime : TimeSource {
     @Composable override fun currentTime(): String = "10:09"
 }
 
-/** The app's theme and scaffold with the time fixed at 10:09. */
+/**
+ * The app's theme, ambient host and scaffold with the time fixed at 10:09. [ambient] drives
+ * ambient mode (a [dev.rmng.watch.wear.ui.FakeAmbientModeManager]): none keeps the screen
+ * interactive.
+ */
 @Composable
-fun Watch(content: @Composable () -> Unit) {
-    RmngTheme {
-        CompositionLocalProvider(LocalTimeSource provides FixedTime) {
-            AppScaffold(timeText = { RmngTimeText() }) { content() }
+fun Watch(ambient: AmbientModeManager? = null, content: @Composable () -> Unit) {
+    CompositionLocalProvider(LocalAmbientModeManager provides ambient) {
+        RmngTheme {
+            CompositionLocalProvider(LocalTimeSource provides FixedTime) {
+                AmbientHost {
+                    AppScaffold(timeText = { RmngTimeText() }) { content() }
+                }
+            }
         }
     }
 }
@@ -49,6 +61,36 @@ private val roundCrop = RoborazziOptions(recordOptions = RoborazziOptions.Record
 fun ComposeContentTestRule.shot(name: String) {
     onRoot().captureRoboImage("$SHOT_DIR/$name.png", roborazziOptions = roundCrop)
 }
+
+/**
+ * Captures every window as `<name>.png`, cropped to the round display: a dialog, which has a
+ * window of its own, over the screen under it.
+ */
+fun ComposeContentTestRule.screenShot(name: String) {
+    waitForIdle()
+    captureScreenRoboImage("$SHOT_DIR/$name.png", roborazziOptions = roundCrop)
+}
+
+/**
+ * [frames] for [screenShot]: every window at each time in [atMs], measured from now. A dialog's
+ * window attaches on the main looper, outside the frames, so the clock steps one frame at a time
+ * with the looper run between them. The dialog's animations then start on its first frame.
+ */
+fun ComposeContentTestRule.screenFrames(prefix: String, vararg atMs: Long) {
+    Snapshot.sendApplyNotifications()
+    var t = 0L
+    for (ms in atMs) {
+        while (t < ms) {
+            val step = minOf(FRAME_MS, ms - t)
+            mainClock.advanceTimeBy(step)
+            waitForIdle()
+            t += step
+        }
+        screenShot("$prefix-${ms}ms")
+    }
+}
+
+private const val FRAME_MS = 16L
 
 /**
  * Captures `<prefix>-<t>ms.png` at each time in [atMs], measured from now. The main clock must

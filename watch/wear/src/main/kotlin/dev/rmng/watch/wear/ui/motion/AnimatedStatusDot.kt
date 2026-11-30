@@ -69,7 +69,8 @@ enum class DotState {
  * waiting breathes in amber, no reading is a hollow amber ring. A state change crossfades the
  * color and morphs the core, the arc and the ring into each other.
  *
- * The halo draws up to 5 dp outside [size]: leave room or let it overlap its neighbors.
+ * The halo draws up to 5 dp outside [size]: leave room or let it overlap its neighbors. In
+ * ambient ([Ambient]) every state is a still ring in its color.
  */
 @Composable
 fun AnimatedStatusDot(
@@ -79,6 +80,7 @@ fun AnimatedStatusDot(
     clock: LiveClock = currentLiveClock(),
 ) {
     val motion = LocalMotion.current
+    val ambient = LocalAmbient.current
     val color by animateColorAsState(state.color, motion.timed(Motion.SHORT_MS), label = "dot color")
     val workingState = animateFloatAsState(if (state == DotState.WORKING) 1f else 0f, motion.settle(), label = "dot working")
     val working by workingState
@@ -95,6 +97,12 @@ fun AnimatedStatusDot(
     Canvas(modifier.size(size).semantics { contentDescription = state.label }) {
         val r = this.size.minDimension / 2f
         val c = Offset(r, r)
+        val a = ambient.dim
+        if (a > 0f) {
+            val w = AMBIENT_DOT_RING.toPx()
+            drawCircle(color, radius = r - w / 2f, center = c, style = Stroke(width = w), alpha = a)
+        }
+        if (a >= 1f) return@Canvas
 
         // Attention halo: a ring that leaves the dot and fades, once per breath.
         if (breathing > 0f && clock.animating) {
@@ -139,3 +147,6 @@ fun AnimatedStatusDot(
         }
     }
 }
+
+/** A status dot's ring in ambient. */
+private val AMBIENT_DOT_RING = 1.5.dp

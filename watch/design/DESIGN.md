@@ -38,6 +38,9 @@ Define them once in a `Motion.kt` and use nothing else:
 - `snappy`: spring, damping 0.8, stiffness 800. Presses, toggles, chips.
 - `settle`: spring, damping 0.85, stiffness 380. Layout changes, list reorders, sheet reveals.
 - `bouncy`: spring, damping 0.55, stiffness 500. Confirmations only (sent, delivered).
+- `flow`: spring, damping 1, stiffness 300. One session opening out of the card the crown
+  pulled in (element 13). It is critically damped, so the clip and the flying parts never
+  overshoot.
 - `breathe`: infinite, 2400 ms, ease in out sine. Ambient "alive" signals.
 - `sweep`: infinite linear rotation, 1600 ms per turn. Busy indicators.
 - Durations for tweens: 120 ms micro, 220 ms short, 360 ms medium, 560 ms long. Easing: emphasized
@@ -47,9 +50,13 @@ Define them once in a `Motion.kt` and use nothing else:
 Reduce motion: read `Settings.Global.ANIMATOR_DURATION_SCALE`. At 0 replace infinite animations
 with static states and springs with 120 ms fades.
 
+Ambient: every spec snaps, so a change that reaches the dimmed screen lands in one frame, and the
+infinite animations take their reduced static states. See [Ambient](#ambient).
+
 Performance: 60 fps on a Snapdragon W5 Gen 2. Read animated values in the draw phase
 (`drawWithCache`, `graphicsLayer { }` lambdas), never in composition. Pause every infinite animation
-when the screen is not resumed (`LifecycleResumeEffect`) or when the item is off screen.
+when the screen is not resumed (`LifecycleResumeEffect`), when the item is off screen, and in
+ambient.
 
 ### Signature elements
 
@@ -73,10 +80,26 @@ when the screen is not resumed (`LifecycleResumeEffect`) or when the item is off
    (`SharedTransitionLayout` if it works with `SwipeDismissableNavHost`, otherwise an equivalent
    custom expand from the card bounds). Swipe to dismiss stays the system gesture and the content
    scales down as it is dragged.
+
+   A deep link (tile, complication, watch face, Live Update, the phone's "Open on watch") opens
+   its clone the same way when the fleet already stands on screen. The clone grows out of its
+   card with no tap, on the same 480 ms. When the link starts the app, or brings it back from a
+   deeper screen, the cards are still rising. The clone then fades and settles in from 92%. A
+   link that also opens the clone's one waiting session fades the clone in the same way, because
+   Sessions enters over it in the same frame. A link the fleet cannot follow says so in the
+   notice chip. The chip sits low over the rows, at 15% of the screen's height, or above Retry.
+   "Waiting for the fleet" shows in `--surface` once a wait passes 360 ms. "No clone <id>" and
+   "No fleet data yet" show for 4 s in `--wait-tx` on `--wait-deep`. The id shows only when it
+   could be a clone's name: lowercase letters, digits and hyphens, at most 63. Any other id reads
+   "No such clone", so a link from another app cannot put its own words in the chip. When
+   nothing needs the operator, the fleet's own count says so, with no chip.
 5. **Busy halo (session screen).** While a session is busy, a thin blue arc sweeps around the
    whole bezel (indeterminate, `sweep`, a gradient tail). Waiting: the halo turns amber and pulses
-   (`breathe`), and the key row (1 2 3 Esc) rises from the bottom edge with `settle`. Idle: the
-   halo fades out over 560 ms. The halo is the session's state at a glance from across a desk.
+   (`breathe`), and the key row (1 2 3 Esc) rises from the bottom edge with `settle`. The question
+   scrolls to the top of the screen under the status line, its first option below it. That
+   happens when a waiting session opens, after the first jump to the end of the thread, and when
+   a question arrives in an open session. Idle: the halo fades out over 560 ms. The halo is the
+   session's state at a glance from across a desk.
 6. **Voice orb.** Speak is the `EdgeButton` at the bottom, one tap away on every session and
    clone screen. Tapping it morphs the button (shape morph from pill to circle, `settle`) into a
    full-screen listening orb: a soft blob that scales and wobbles with the voice level
@@ -89,6 +112,9 @@ when the screen is not resumed (`LifecycleResumeEffect`) or when the item is off
    heavy click haptic and offers Retry.
 7. **Live transcript.** New records slide up from the bottom (`settle`) and the list follows the
    bottom unless the operator scrolled up (then a small "N new" pill appears and pulses once).
+   It never follows while the operator scrolls. It waits for 300 ms of quiet after the crown, its
+   fling and any touch, and one spring carries it across a burst of records without stopping.
+   While a question shows, new records and reading aloud leave the list where the question put it.
    Assistant text reveals with a fast typewriter (about 400 ms per block, whole words, skippable on
    tap). Tool calls are compact one line chips with a tool glyph. A tool still in flight has a small
    spinning arc. When its result arrives the arc morphs into a check (or a red cross for an error
@@ -102,21 +128,214 @@ when the screen is not resumed (`LifecycleResumeEffect`) or when the item is off
    over 70 amber, else blue.
 10. **Screenshot.** A blurred low-resolution placeholder (the previous image, or a shimmer) sharpens
     into the new image (crossfade plus blur radius animating to 0). Crown zoom with a spring
-    overscroll. Double tap toggles fit and 2x at the tap point.
-11. **Haptics choreography.** Click on press of a primary action, tick on each crown detent in
-    lists (system), double click on attention arrival, a confirm pattern on delivered, a heavy click
-    on error. Haptics fire at the frame the visual event starts, not after it.
+    overscroll. Double tap toggles fit and 2x at the tap point. Open on phone and Refresh are a
+    pair of 52 dp `--surface` icon buttons, 8 dp apart and 10 dp over the bottom edge, which
+    clears the 41 mm bezel.
+11. **Haptics choreography.** Click on press of a primary action, a confirm (a soft tick, then a
+    full click 70 ms later) when a message or an action is delivered, a heavy click on error.
+    While the app is open each fleet event has its own feel, built from composition primitives:
+    - Needs you: two full clicks 100 ms apart, on the ring's ripple frame when the fleet is on
+      screen.
+    - A run starts: one low tick at 70%.
+    - A run ends without asking: a quick rise at 50% that lands on a click at 80%.
+
+    A vibrator without a primitive plays a plainer composition (a run start as a tick at 40%, a
+    run end as three rising steps, tick 30%, tick 55%, click 90%, 50 ms apart), and one without
+    those plays the predefined click, tick or double click. The choice is made once, from what
+    the vibrator reports. One summary plays one haptic, the strongest, and within 800 ms of a
+    play only a stronger one plays. A change the operator caused from the watch stays silent, as
+    the send already confirmed it, and so does a run start while the screen is dimmed. The crown
+    ticks once as each card of a list passes the middle of the screen (API 36 and later, the
+    system's item tick). Transcripts, whose rows can be taller than the screen, keep the
+    system's tick per distance, and so does every list on API 34 and 35. A turn into the end of
+    a list bumps. A crown turn that moves an open session to its neighbor clicks. On the
+    screenshot the crown ticks at each half doubling of the zoom (1.4x, 2x, 2.8x, 4x, 5.7x) with
+    the same item tick, and bumps once per turn into the fitted size or 6x. A double pinch
+    clicks once, through the press of the button it presses, and the gesture library's own
+    haptic stays silent. Haptics fire at the frame the visual event starts, not after it. The
+    fleet haptics the ring does not play are the exception: they play as the stream delivers the
+    event, a moment before the screen changes.
 12. **Empty, loading and error states** are designed, not blank: loading uses Material 3 Expressive
     shape-morphing loading indicators, an unreachable server shows the ring in dim grey with one
     line saying which path was tried (phone relay or Wi-Fi) and a Retry `EdgeButton`.
+13. **Session flow.** The crown carries an open session on to its neighbors in the sessions list.
+    At the newest message, a stop and then a further turn pull up a compact card of the next
+    session. It rises over Speak, and the transcript lifts away from that end. Past the title,
+    the previous session's card drops in under the status line. The card's dot sits in a ring
+    that fills with the pull (blue for busy, amber for waiting). A turn that runs into the end
+    without the stop only shows the way, to a third of the ring.
+
+    A fast spin therefore never leaves the session. A full ring clicks, and in that frame the
+    session opens out of the card on `flow`, from the speed of the turn. The card's bounds grow
+    to the round screen and its color gives way to black. Its agent mark and state fly into the
+    status line and its title departs, as when a tap opens a sessions card. The session left
+    sinks under it to 94% and moves on 24 dp the way the crown pushed it. It fades out before the
+    growth covers it.
+
+    One spin moves one session. Back closes into the card of the session shown, which the list
+    centered behind it. Reduced motion: no lift, and the card only fades in while its ring still
+    fills. The switch is a 120 ms crossfade.
+14. **Double pinch (Wear OS 7).** The one-handed primary gesture does the one thing a screen
+    leads with, so a reply needs no touch: raise, pinch, speak, pinch. One element takes it at
+    a time, always one a tap also reaches (`core/Pinch.kt`):
+    - Fleet: the card the count leads with. Session list: the first waiting card. A card low on
+      the round screen (its middle outside 15% to 85% of the height) is brought to the middle
+      by the first pinch.
+    - Clone: Sessions, while a session waits.
+    - Session: the newest message when scrolled up, then Speak. A waiting session takes none.
+    - Voice orb: Send now once words show, Try again after a miss. The Interrupt orb and an orb
+      over a waiting session take none.
+    - A clone or session screen takes none while it opens or closes, whether it grows from a
+      card or fades.
+
+    Hints are the library's, at the system's pace. On a button or card, a pinching hand stands
+    in for the label or icon, tinted with the content it replaces: `--on-mine` on Speak and
+    Send now, `--wait-tx` on the Sessions icon, the title's color on a card. Speak's pill is
+    under 48 dp, so its hand is the small one (28 dp). On a list, the floating hint shows: a
+    `--mine` bubble with an `--on-mine` hand beside the scroll bar at 3 o'clock. The session
+    and the fleet have no scroll bar (the halo and the ring own the edge), so theirs shows only
+    while the hint plays. Reduced motion: the hint swaps in and out in one frame, and only the
+    hand's drawing moves.
+
+    In ambient nothing takes the pinch. The dimmed screen shows no hint, so the operator cannot
+    see what a pinch would do. A pinch the system delivers as the wrist drops neither presses
+    its element nor clicks. A hint that plays as the wrist drops stops in that frame, its
+    element back at rest, and the hand's drawing leaves the dimmed screen. The pinch returns
+    with the wake.
+
+15. **Open on phone.** Where the watch is too small, Open on phone hands the clone to the web
+    app on the phone: an icon button beside the screenshot's Refresh, and a `--surface` pill
+    (phone glyph and `t-label-s` label) under a tool result longer than the 900 characters the
+    watch shows. The glyph is an arrow going into a phone's open side, stroked 2 like the other
+    line icons. A tap plays Material's Open on phone dialog in the operator's green: a
+    `--mine-tx` glyph on a `--mine-deep` disc, ringed by a `--mine` progress arc on `--track`
+    that fills over 4 s, then the disc turns `--mine-tx` and the glyph `--mine-deep`. "Check
+    your phone" curves along the bottom. The phone taking the link plays the confirm haptic.
+    A tap while the phone has not answered sends nothing more and shows that dialog again.
+    When nothing opens, a confirmation dialog says why in balanced lines, the hint in
+    `t-body-s` `--on-surface-var`, with the notice chip's colors on the icon's container:
+    `--wait-deep` and `--wait-tx` for "No server URL", `--attn-deep` and `--attn-hi` for "Phone
+    not connected" (Material's broken phone glyph) and "Not opened". A heavy click goes with
+    it. Reduced motion drops the progress ring. In ambient the button hides with Refresh, the
+    pill is an outline, and a dialog steps aside until the wake, when it shows for its full
+    time again.
+
+### Ambient
+
+The app is always on: with the wrist down the watch keeps the open screen up, dimmed, and wakes
+it about once a minute. Every screen then takes its ambient form in place, in the language of
+the watch face's ambient mode. In the screenshot tests each screen lights under the 15% of the
+round screen that Google's always-on guide allows. A waiting session lights the most, 14.4% on
+the 41 mm screen, as its question stands at the top.
+
+- Fills become 1 dp outlines inside their old bounds, in the state's 500 token (`--attn`,
+  `--mine`, `--wait`, `--work`, `--off`), or `--idle` for a neutral fill: cards, buttons,
+  bubbles, option badges, number keys, the notice chip (a link's too), the "N new" pill and
+  the Open on phone pill. The notice chip and the "N new" pill float over the rows, so their
+  outline keeps a black inside, and the rows under them do not show through. Dark ink that
+  stood on a bright fill (key 1's digit, the pill's label, the orb's Send now arrow) takes the
+  outline's color. Text keeps its color.
+- Rings thin to 1.5 dp lines with no track: the bezel ring, the usage gauges, and the busy and
+  waiting halos, which also lose their glow and move 10 px in from the bezel. Status dots are
+  1.5 dp rings, the loader and the voice orb outlines. The big numerals (the fleet count, the
+  usage percentage) are 1.5 dp outlines, as the face draws its time.
+- What sits at the bezel hides: Speak with Interrupt and Read aloud, Esc, Retry, Refresh with
+  Open on phone, and the scroll indicators with the double pinch's scroll hint. The curved time
+  keeps 10 px from the bezel. A screenshot fades out.
+- Dialogs step aside: Open on phone's, Show on desk's confirm and the Live Update question.
+  Each comes back on wake.
+  Nothing takes a double pinch, and no pinch hint plays.
+- Nothing moves. Every infinite animation stops in its reduced state, every spec snaps, and the
+  screen's live data (summary, transcript, chat, sessions, usage, a link's notice) holds. It
+  takes the newest values, the time and the ages on each ambient tick, in one frame. With
+  burn-in protection on, each tick also moves the whole screen to the next of 9 positions up to
+  3 px from center on each axis.
+- Waking: the screen settles from 98% to full size while the fills fade back over the outlines,
+  the rings thicken, the halos glow and the bottom controls rise back in (`medium`, emphasized
+  decelerate). Reduced motion keeps the size and fades over 120 ms. The ring does not double
+  click for an alert it shows on a tick or on waking: the app plays that buzz as the event
+  arrives.
 
 ### Tile and complication
 
 The tile mirrors the bezel ring: protolayout `Arc` with one `ArcLine` per state group (attention
-rose, working blue, idle grey), the attention count large in the center, up to two attention clone
-titles below it. Use protolayout animated arc length (`AnimatedFloat` / dynamic data) where the
-library supports it so the ring sweeps on update. The complication is RANGED_VALUE (working over
-live clones) with the attention count as text, and SHORT_TEXT.
+rose, working blue, idle grey, offline purple), sweeping in with protolayout animated arc length
+when the tile shows. The attention count is large in the center, with the counts line and one
+attention clone title below it when the title fits above the edge button. The top line, where
+Tile.dc.html has "RMNG", is the age of the data (`t-label-s`): a dynamic time expression that
+counts up with no tile update, in `--on-surface-var`, and in `--wait-tx` once stale. The edge
+button is Continue in `--mine` when a clone needs the operator, else Open in `--surface`.
+
+Continue opens a small confirm screen instead of sending from the tile: the clone's title, the
+reply as the operator's green bubble, and "Sending in 3" with the digit rolling down. An emerald
+ring at the bezel runs down with the time, linear because it is a timer, with a `--mine-hi`
+head, and a tick plays each second. Undo is the edge button. On delivery the ring closes round
+the screen on `bouncy`, the check draws with the confirm haptic, and the screen closes. A failure
+shakes the bubble with a heavy click. Retry finds the session again and runs the whole countdown
+again, with Undo. Reduced motion steps the ring down once a second.
+
+The complication is RANGED_VALUE (working over live clones) with the attention count as text,
+SHORT_TEXT, WEIGHTED_ELEMENTS and LONG_TEXT.
+WEIGHTED_ELEMENTS is the tile's ring for any face that draws it: one segment per state group in
+the ring's order and colors (`--attn`, `--work`, `--idle`, `--off`), or one `--surface` segment
+with no data or no clones. Its text is the count and its title "need", both within 7
+characters. LONG_TEXT names the first attention clone under "2 need you".
+
+### Live Update
+
+While an agent works on a reply the operator sent from the watch, a promoted ongoing
+notification stands in for the working halo outside the app. It is the platform's template,
+in the RMNG code: the clone's title, "Agent working", an indeterminate progress bar colored
+`--work` (one `--work` segment colors it), the RMNG mark as the small icon on a `--work` accent,
+and a chronometer from the send, which the status chip shows. No short critical text: "working"
+may truncate in the chip, and a running count says the same thing better. It never colorizes
+and never buzzes, because the send already played the confirm haptic. Unpin uses the bell-off
+glyph. A tap opens its clone over the fleet. Its job is to hand over: it goes on the summary
+that raises the phone's "needs you" alert.
+
+The first send without the notification permission asks once, with Wear's alert dialog: a
+`--work-tx` bell, "Follow the agent?", one line of reason, and the dismiss and confirm buttons.
+It waits for the bubble to land (`FLIGHT_MS` plus `short`), and holds while Open on phone's
+dialog shows, so two dialogs never stack. On the tile's Continue screen it waits for the check
+and its hold, and the screen closes on the answer, also one given in the app. While the screen
+is dimmed the question steps aside, and it comes back on wake. When the system prompt closes
+with no answer, for example because a launch of the app cleared it, the question shows again.
+
+### Watch face
+
+The RMNG fleet face (`watch/watchface`, Watch Face Format 4) is the Main screen at rest, on a
+450 px canvas. The face has no code, so the app's complication is its only data.
+
+- Ring: the WEIGHTED_ELEMENTS ring at radius 205, 12 px segments with round caps over a 16 px
+  `--track`, 6 degrees apart. It starts at 12 o'clock, so the gap there marks the start.
+- Time: 120 px at weight 600 in the accent, centered at y 176, the date 26 px above it in the
+  accent's second color.
+- Count: 64 px bold under the time, `--attn-hi` over "need you" in `--attn-tx` while any clone
+  needs the operator, else `--on-surface` over `--on-surface-var`, as the tile does.
+- Complications: 72 px circles left and right of the count, `--surface-low` gauge tracks or a
+  `--track` disc, and a 190 x 40 text slot at the bottom. Every slot stays inside the ring's tap
+  band, which starts at radius 175, and no two slots overlap.
+- Accent: Snow (`--on-surface`, `--on-surface-var`), Blue (`--work-hi`, `--work-tx`) and Emerald
+  (`--mine-hi`, `--mine-tx`). The state colors stay fixed. Rose stays out of the accents, so rose
+  always means a clone that needs the operator.
+- Ambient: the ring as a 3 px line and the time as outlined digits (a 4 px outline over a black
+  fill), moved 49 px down to the center. The rest fades out. About 6% of the face is lit.
+- Motion: the format's ambient Variants animate both ways. Waking, the segments wind from -24
+  degrees into place (decelerate, `0.05 0.7 0.1 1`) as they thicken, the time glides up and
+  fills, and the date, count and slots fade in at offsets 0.2, 0.3, 0.35 and 0.4 of the
+  transition. A Gyro shifts the time and date by up to 4 px against the fixed ring. The face
+  runs no looping animation.
+- Install entry (watch Settings, "Watch face"): one filled tonal button whose icon is the
+  face's ring in miniature, the four state arcs at 2:4:2:1 from 12 o'clock. While a call runs
+  the ring spins (`sweep`), thinner, with its arcs cut to dashes. When the call ends the ring
+  winds forward to 12 o'clock and thickens (560 ms, emphasized decelerate), as the face does on
+  wake, and the mark draws in its middle (path trim, `bouncy`): a `--mine-tx` check when the face
+  is set, a `--wait-tx` exclamation mark on `--wait-deep` when the permission or a slot is
+  missing, a `--attn-hi` cross on `--attn-deep` when a call failed. The ring dims to grey under
+  the last two. The check plays the confirm haptic and the cross the heavy click, only after work
+  the operator started. Each text line rolls to its new text: the old one rises and fades in the
+  first 40% of 360 ms, the new one rises from 8 dp below, and the button's height springs
+  (`settle`). Reduced motion keeps the ring still and turns the rest into 120 ms fades.
 
 ## Phone companion (Compose Material 3 Expressive on the phone)
 
@@ -127,7 +346,20 @@ the watch connection as a watch glyph that lights when a node is connected. Unde
 field with a Test button that morphs into a check or a cross, the stream toggle, and a live feed of
 the last attention events that animate in. Dynamic color off: use the RMNG state colors on a dark
 neutral surface. Notifications use MessagingStyle with the clone title as the conversation and an
-agent avatar, so they look right on the watch.
+agent avatar, so they look right on the watch. On the watch, Reply shows inline. Its first choice
+is Mark seen, which sends no text, because a Pixel Watch double pinch sends the first Smart Reply.
+Open on watch, with a watch glyph, opens the clone in the watch app.
+
+The home screen widget is the hero card on the home screen: the same ring on a `SurfaceLow` card
+with the launcher's corner radius, at rest, as the ring draws with reduced motion. Glance has no
+animation API, so the widget's motion is the launch: the card is the widget's background view
+(`@android:id/background`), which lets Android 12 and later run the launcher's transition from
+the widget into the app. The needs-you count sits inside
+the ring, bold, in rose when it is above 0. The working, idle and offline counts and the time of
+the summary sit beside the ring when the widget is wide and under it when it is tall. The text
+inside the ring scales with the ring. The text outside follows the font scale and shrinks only
+as far as it must to fit. With many clones the segments become dots, and a clone with no reading
+a hollow amber dot.
 
 ## Web app sessions view (frontend)
 

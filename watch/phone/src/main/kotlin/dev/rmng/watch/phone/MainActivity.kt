@@ -25,6 +25,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
 import dev.rmng.watch.phone.ui.RmngTheme
+import dev.rmng.watch.phone.widget.WidgetPreviews
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
@@ -48,6 +49,7 @@ class MainActivity : ComponentActivity() {
                 SettingsScreen(ui, rememberActions(vm))
             }
         }
+        lifecycleScope.launch { WidgetPreviews.publish(applicationContext) }
         // The watch glyph follows the Wearable API while the screen is visible.
         lifecycleScope.launch {
             repeatOnLifecycle(Lifecycle.State.RESUMED) {
