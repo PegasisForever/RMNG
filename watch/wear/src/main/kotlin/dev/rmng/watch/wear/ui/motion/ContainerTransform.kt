@@ -30,6 +30,7 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.RoundRect
@@ -40,9 +41,13 @@ import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.onPlaced
+import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.util.lerp
@@ -61,6 +66,10 @@ import dev.rmng.watch.wear.ui.theme.RmngColors
 @Stable
 class ExpandOrigin {
     private var pending: Launch? = null
+    private val cards = HashMap<String, Card>()
+
+    /** The covered screen inside [coveredBy]'s layer, where [current] measures the cards. */
+    internal var stage: LayoutCoordinates? = null
 
     /**
      * How far an overlay covers the screen it opened from, 0 to 1. The screen underneath reads
@@ -68,6 +77,9 @@ class ExpandOrigin {
      */
     var cover by mutableFloatStateOf(0f)
         internal set
+
+    /** True while an overlay covers the screen it opened from completely. */
+    val hidden: Boolean get() = cover >= HIDDEN_COVER
 
     /** What one tap recorded, in root coordinates. */
     class Launch(
@@ -80,8 +92,16 @@ class ExpandOrigin {
     )
 
     fun launch(key: String, source: ExpandSource, color: Color, corner: Float) {
-        val bounds = source.bounds() ?: return
-        pending = Launch(key, bounds, color, corner, source.sharedBounds(), SystemClock.uptimeMillis())
+        pending = source.toLaunch(key, color, corner) ?: return
+    }
+
+    /**
+     * Records a launch from the registered card of [key] where it stands now, as a tap on it
+     * would, for an open that no tap started: a deep link. False when that card is not laid out.
+     */
+    fun launchFromCard(key: String): Boolean {
+        pending = current(key) ?: return false
+        return true
     }
 
     /** The launch for [key] if it is fresh, once. A screen restored later opens without a transform. */
@@ -90,6 +110,37 @@ class ExpandOrigin {
         pending = null
         return p.takeIf { it.key == key && SystemClock.uptimeMillis() - it.atMs < FRESH_MS }
     }
+
+    /**
+     * Keeps the card of [key] at hand while it is composed, so an overlay whose content moved on
+     * to [key] can close into that card ([current]). [color] is read as the close starts.
+     */
+    fun register(key: String, source: ExpandSource, color: () -> Color, corner: Float) {
+        cards[key] = Card(source, color, corner)
+    }
+
+    /** The card of [key] left the screen. A newer card of the same key stays. */
+    fun unregister(key: String, source: ExpandSource) {
+        if (cards[key]?.source === source) cards.remove(key)
+    }
+
+    /**
+     * A launch from the registered card of [key] where it stands now, or null when it is not
+     * laid out.
+     *
+     * The bounds are local to the stage, the covered screen inside [coveredBy]'s layer. Bounds in
+     * root would include that layer's sink to 94%, but a close ends at cover 0, where the card
+     * stands at its stage bounds. The stage fills the screen, so at cover 0 these equal the root
+     * bounds that a tap records.
+     */
+    fun current(key: String): Launch? {
+        val card = cards[key] ?: return null
+        val stage = stage?.takeIf { it.isAttached } ?: return null
+        val bounds = card.source.bounds(stage) ?: return null
+        return Launch(key, bounds, card.color(), card.corner, card.source.sharedBounds(stage), SystemClock.uptimeMillis())
+    }
+
+    private class Card(val source: ExpandSource, val color: () -> Color, val corner: Float)
 
     private companion object {
         const val FRESH_MS = 1_500L
@@ -114,18 +165,34 @@ class ExpandSource {
 
     internal fun sharedBounds(): Map<String, Rect> =
         parts.filterValues { it.isAttached }.mapValues { it.value.boundsInRoot() }
+
+    /** The card's bounds in [stage]'s coordinates, unclipped. */
+    internal fun bounds(stage: LayoutCoordinates): Rect? =
+        container?.takeIf { it.isAttached }?.let { stage.localBoundingBoxOf(it, clipBounds = false) }
+
+    internal fun sharedBounds(stage: LayoutCoordinates): Map<String, Rect> =
+        parts.filterValues { it.isAttached }.mapValues { stage.localBoundingBoxOf(it.value, clipBounds = false) }
+
+    /** A launch from where the card and its parts stand now, or null when the card is not laid out. */
+    internal fun toLaunch(key: String, color: Color, corner: Float): ExpandOrigin.Launch? {
+        val bounds = bounds() ?: return null
+        return ExpandOrigin.Launch(key, bounds, color, corner, sharedBounds(), SystemClock.uptimeMillis())
+    }
 }
 
 /** The opened screen's side of the transform. */
 @Stable
 class ContainerTransformScope internal constructor(
-    private val launch: ExpandOrigin.Launch?,
+    internal val launch: ExpandOrigin.Launch?,
     private val progress: Animatable<Float, *>,
 ) {
     private val finals = HashMap<String, androidx.compose.runtime.MutableState<Rect?>>()
 
-    /** True while the screen grows from its card or shrinks back into it. */
-    val moving: Boolean by derivedStateOf { launch != null && progress.value < 1f }
+    /**
+     * True until the screen stands at full size: while it grows from its card or fades in, and
+     * while it shrinks back into the card or fades away.
+     */
+    val moving: Boolean by derivedStateOf { progress.value < 1f }
 
     /** True when the tapped card recorded a part called [name]. */
     fun hasPart(name: String): Boolean = launch?.shared?.containsKey(name) == true
@@ -219,6 +286,11 @@ class ContainerTransformScope internal constructor(
  * down as it is dragged and, on release, shrinks back into the card. On API 34 and 35 the
  * Wear swipe-to-dismiss slides it away. [onClosed] runs when it is gone.
  *
+ * The content can move on from what the card opened (the session deck shows another session).
+ * As a back gesture starts, the overlay calls [onBackStarted], then asks [rebuildOnBack]. True
+ * means the content moved on: the screen then shrinks into the card of [closeTo] as it stands now
+ * ([ExpandOrigin.current]), or fades when that card is not registered or laid out.
+ *
  * Why an overlay and not a navigation destination: Wear's `SwipeDismissableNavHost` gives its
  * destinations no `AnimatedVisibilityScope`, so `SharedTransitionLayout` cannot pair two of
  * them, and on API 36 and later it slides every new destination in from the right, which no
@@ -231,16 +303,21 @@ fun ExpandingOverlay(
     onClosed: () -> Unit,
     modifier: Modifier = Modifier,
     background: Color = RmngColors.Bg,
+    closeTo: () -> String = { key },
+    rebuildOnBack: () -> Boolean = { false },
+    onBackStarted: () -> Unit = {},
     content: @Composable BoxScope.(ContainerTransformScope) -> Unit,
 ) {
     val origin = LocalExpandOrigin.current
     val motion = LocalMotion.current
-    val launch = remember(key) { origin.take(key)?.takeIf { !motion.reduced } }
+    var launch by remember(key) { mutableStateOf(origin.take(key)?.takeIf { !motion.reduced }) }
+    val closeKey by rememberUpdatedState(closeTo)
+    val rebuild by rememberUpdatedState(rebuildOnBack)
+    val backStarted by rememberUpdatedState(onBackStarted)
     val progress = remember(key) { Animatable(0f) }
     val back = remember(key) { Animatable(0f) }
     val scope = remember(launch, progress) { ContainerTransformScope(launch, progress) }
     val closedNow by rememberUpdatedState(onClosed)
-    var rootBounds by remember { mutableStateOf<Rect?>(null) }
     var closing by remember { mutableStateOf(false) }
     val coroutines = rememberCoroutineScope()
 
@@ -263,6 +340,8 @@ fun ExpandingOverlay(
     }
 
     PredictiveBackHandler(enabled = !closing) { events ->
+        backStarted()
+        if (rebuild() && !motion.reduced) launch = origin.current(closeKey())
         try {
             events.collect { back.snapTo(it.progress) }
             coroutines.launch { collapse() }
@@ -272,47 +351,31 @@ fun ExpandingOverlay(
         }
     }
 
+    val l = launch
     val layer = Modifier
         .fillMaxSize()
-        .onGloballyPositioned { rootBounds = it.boundsInRoot() }
         // The screen under the overlay gets no touches while it is up.
         .pointerInput(Unit) { awaitPointerEventScope { while (true) awaitPointerEvent() } }
-        .graphicsLayer {
-            val p = progress.value
-            val b = back.value
-            // Predictive back: down to 90% as the gesture runs.
-            val dragScale = 1f - 0.1f * b
-            if (launch == null) {
-                alpha = p.coerceIn(0f, 1f)
-                val s = lerp(0.92f, 1f, p) * dragScale
-                scaleX = s
-                scaleY = s
-                if (b > 0f) {
-                    clip = true
-                    shape = CircleShape
-                }
-                return@graphicsLayer
-            }
-            scaleX = dragScale
-            scaleY = dragScale
-            if (p < 1f || b > 0f) {
-                val r = rootBounds ?: return@graphicsLayer
-                clip = true
-                shape = GrowShape(launch.bounds.translate(-r.left, -r.top), launch.corner, p)
+        .then(
+            if (l != null) {
+                Modifier.grows(l, { progress.value }, { back.value }, background)
             } else {
-                clip = false
-            }
-        }
-        .drawBehind {
-            val l = launch
-            if (l == null) {
-                drawRect(background)
-                return@drawBehind
-            }
-            // The card color holds while the card grows, then gives way to the screen's black.
-            val k = ((progress.value - 0.4f) / 0.5f).coerceIn(0f, 1f)
-            drawRect(lerp(l.color, background, k))
-        }
+                Modifier
+                    .graphicsLayer {
+                        val p = progress.value
+                        val b = back.value
+                        alpha = p.coerceIn(0f, 1f)
+                        val s = lerp(0.92f, 1f, p) * (1f - DRAG_SHRINK * b)
+                        scaleX = s
+                        scaleY = s
+                        if (b > 0f) {
+                            clip = true
+                            shape = CircleShape
+                        }
+                    }
+                    .drawBehind { drawRect(background) }
+            },
+        )
 
     if (Build.VERSION.SDK_INT <= LAST_SWIPE_TO_DISMISS_API) {
         val swipe = rememberSwipeToDismissBoxState()
@@ -325,20 +388,83 @@ fun ExpandingOverlay(
 }
 
 /**
- * The screen an [ExpandingOverlay] opened from: it dims and sinks to 94% while the overlay
- * covers it, so the overlay reads as rising out of it.
+ * Grows the layout out of [launch]'s card as [grow] runs from 0 to 1, the incoming side of the
+ * container transform (`watch/design/DESIGN.md`, signature element 4): the clip runs from the
+ * card's bounds and corner to the round screen, and the card's color gives way to [background]
+ * from 0.4 to 0.9 of the way. At 1 nothing clips. Pair it with a [ContainerTransformScope] on
+ * the same launch and progress, so the card's parts fly to their places.
  */
-fun Modifier.coveredBy(origin: ExpandOrigin): Modifier = graphicsLayer {
-    val c = origin.cover
-    if (c <= 0f) return@graphicsLayer
-    alpha = 1f - 0.55f * c
-    val s = 1f - 0.06f * c
-    scaleX = s
-    scaleY = s
+fun Modifier.growFrom(launch: ExpandOrigin.Launch, grow: () -> Float, background: Color = RmngColors.Bg): Modifier =
+    grows(launch, grow, back = { 0f }, background)
+
+/**
+ * [growFrom], and as a predictive back gesture drags it by [back] (0 to 1), it shrinks to 90%
+ * and clips to the round screen.
+ */
+private fun Modifier.grows(launch: ExpandOrigin.Launch, grow: () -> Float, back: () -> Float, background: Color): Modifier =
+    layout { measurable, constraints ->
+        val placeable = measurable.measure(constraints)
+        layout(placeable.width, placeable.height) {
+            // The card's bounds are in root coordinates. Reading the position here places the
+            // layer again when it moves.
+            val at = coordinates?.positionInRoot() ?: Offset.Zero
+            placeable.placeWithLayer(0, 0) {
+                val p = grow()
+                val b = back()
+                val s = 1f - DRAG_SHRINK * b
+                scaleX = s
+                scaleY = s
+                if (p < 1f || b > 0f) {
+                    clip = true
+                    shape = GrowShape(launch.bounds.translate(-at.x, -at.y), launch.corner, p)
+                }
+            }
+        }
+    }.drawBehind {
+        // The card color holds while the card grows, then gives way to the screen's black.
+        val k = ((grow() - 0.4f) / 0.5f).coerceIn(0f, 1f)
+        drawRect(lerp(launch.color, background, k))
+    }
+
+/**
+ * The screen an [ExpandingOverlay] opened from: it dims and sinks to 94% while the overlay
+ * covers it, so the overlay reads as rising out of it. It is the overlay's stage: inside its
+ * layer, cards registered with [ExpandOrigin.register] are measured for a close.
+ *
+ * From API 36 it draws nothing while [ExpandOrigin.hidden]: the opaque overlay hides it, and
+ * the first back frame lowers the cover. On API 34 and 35 the swipe to dismiss slides the
+ * overlay off while the cover stays full, so the screen keeps drawing there.
+ */
+fun Modifier.coveredBy(origin: ExpandOrigin): Modifier {
+    val layer = graphicsLayer {
+        val c = origin.cover
+        if (c <= 0f) return@graphicsLayer
+        alpha = 1f - COVER_DIM * c
+        val s = 1f - COVER_SHRINK * c
+        scaleX = s
+        scaleY = s
+    }.onPlaced { origin.stage = it }
+    if (Build.VERSION.SDK_INT <= LAST_SWIPE_TO_DISMISS_API) return layer
+    return layer.drawWithContent { if (!origin.hidden) drawContent() }
 }
 
+/**
+ * Sinks the layout away under something growing over it, by [p] from 0 to 1: it shrinks to 94%
+ * as [coveredBy] does and moves [travel] px down (up when negative). Unlike a covered screen it
+ * does not come back, so it fades out, faster than the growth covers it: the edge the growth
+ * reaches last shows no second copy of what moved there. It stops drawing once covered.
+ */
+fun Modifier.sinksUnder(p: () -> Float, travel: Float): Modifier = graphicsLayer {
+    val c = p()
+    alpha = (1f - c) * (1f - c)
+    val s = 1f - COVER_SHRINK * c
+    scaleX = s
+    scaleY = s
+    translationY = travel * c
+}.drawWithContent { if (p() < HIDDEN_COVER) drawContent() }
+
 /** A rounded rectangle that grows from [from] to the full size, its corners to a circle. */
-private class GrowShape(private val from: Rect, private val corner: Float, private val p: Float) : Shape {
+internal class GrowShape(private val from: Rect, private val corner: Float, private val p: Float) : Shape {
     override fun createOutline(size: Size, layoutDirection: LayoutDirection, density: Density): Outline {
         val left = lerp(from.left, 0f, p)
         val top = lerp(from.top, 0f, p)
@@ -348,6 +474,16 @@ private class GrowShape(private val from: Rect, private val corner: Float, priva
         return Outline.Rounded(RoundRect(left, top, right, bottom, CornerRadius(radius)))
     }
 }
+
+/** The cover at which an overlay hides the screen under it. */
+private const val HIDDEN_COVER = 0.999f
+
+/** How far a covered screen dims and shrinks at full cover. */
+private const val COVER_DIM = 0.55f
+private const val COVER_SHRINK = 0.06f
+
+/** A predictive back drag shrinks the overlay by up to this share. */
+private const val DRAG_SHRINK = 0.1f
 
 /** A departing stand-in is gone by this share of the transform. */
 private const val DEPART_FADE = 0.45f

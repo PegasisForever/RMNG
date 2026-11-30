@@ -6,7 +6,6 @@ import androidx.compose.animation.core.snap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.tween
-import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
@@ -31,7 +30,10 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
@@ -41,14 +43,18 @@ import androidx.compose.ui.unit.dp
 import androidx.wear.compose.material3.Text
 import dev.rmng.watch.wear.core.PendingSend
 import dev.rmng.watch.wear.core.SendStage
+import dev.rmng.watch.wear.ui.motion.AMBIENT_LINE
 import dev.rmng.watch.wear.ui.motion.GlyphState
-import dev.rmng.watch.wear.ui.motion.Haptic
+import dev.rmng.watch.wear.ui.motion.LocalAmbient
+import dev.rmng.watch.wear.ui.motion.ambientFill
+import dev.rmng.watch.wear.io.Haptic
 import dev.rmng.watch.wear.ui.motion.LocalHaptics
 import dev.rmng.watch.wear.ui.motion.LocalMotion
 import dev.rmng.watch.wear.ui.motion.Motion
 import dev.rmng.watch.wear.ui.motion.StatusGlyph
 import dev.rmng.watch.wear.ui.motion.shake
 import dev.rmng.watch.wear.ui.motion.FAINTEST
+import dev.rmng.watch.wear.ui.theme.AmbientInk
 import dev.rmng.watch.wear.ui.theme.RmngColors
 import dev.rmng.watch.wear.ui.theme.RmngType
 
@@ -61,7 +67,7 @@ internal const val BUBBLE_SHARE = 0.84f
 /**
  * What the operator said (Session.dc.html): `--mine-deep`, its text in `--on-mine-deep`
  * (`t-bubble`). [surface] (0 to 1, read at draw time) fades the fill in, for a bubble still
- * landing. A [failed] bubble turns `--attn-deep`.
+ * landing. A [failed] bubble turns `--attn-deep`. In ambient the fill is an outline.
  */
 @Composable
 fun OperatorBubble(
@@ -71,13 +77,23 @@ fun OperatorBubble(
     failed: Boolean = false,
     maxLines: Int = 6,
 ) {
+    val ambient = LocalAmbient.current
     Box(
         modifier
             .drawBehind {
                 val a = surface().coerceIn(0f, 1f)
                 if (a <= 0f) return@drawBehind
-                val outline = BubbleCorners.createOutline(size, layoutDirection, this)
-                drawOutline(outline, if (failed) RmngColors.AttnDeep else RmngColors.MineDeep, alpha = a)
+                val fill = if (failed) RmngColors.AttnDeep else RmngColors.MineDeep
+                val dim = ambient.dim
+                if (dim < 1f) {
+                    val outline = BubbleCorners.createOutline(size, layoutDirection, this)
+                    drawOutline(outline, fill, alpha = a * (1f - dim))
+                }
+                if (dim > 0f) {
+                    val w = AMBIENT_LINE.toPx()
+                    val rim = BubbleCorners.createOutline(Size(size.width - w, size.height - w), layoutDirection, this)
+                    translate(w / 2f, w / 2f) { drawOutline(rim, AmbientInk.line(fill), alpha = a * dim, style = Stroke(w)) }
+                }
             }
             .padding(horizontal = 16.dp, vertical = 10.dp),
     ) {
@@ -262,7 +278,7 @@ private fun RetryPill(
         color = ink,
         maxLines = 1,
         modifier = Modifier
-            .background(container, RoundedCornerShape(50))
+            .ambientFill(container, RoundedCornerShape(50))
             .clickable(interactionSource = press, indication = null, onClick = onRetry)
             .padding(horizontal = 12.dp, vertical = 6.dp),
     )

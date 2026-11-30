@@ -9,6 +9,7 @@ import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.LifecycleService
 import androidx.lifecycle.lifecycleScope
+import dev.rmng.watch.phone.widget.WidgetUpdater
 import dev.rmng.watch.shared.Agent
 import dev.rmng.watch.shared.AttentionEvent
 import dev.rmng.watch.shared.CloneState
@@ -32,10 +33,11 @@ import kotlinx.coroutines.withTimeoutOrNull
 
 /**
  * Holds `GET /api/watch/events` while "Hold the attention stream" is on and a server URL is
- * set. Each changed summary goes to the summary cache and the `/rmng/summary` data item, and
- * each `attention` event becomes a notification that Android bridges to the watch, plus a row
- * in the settings screen's feed. When the stream (re)connects, clones already in attention
- * with no notification showing, and not dismissed by the operator, are notified then.
+ * set. Each changed summary goes to the summary cache, the `/rmng/summary` data item and the
+ * home screen widget, and each `attention` event becomes a notification that Android bridges
+ * to the watch, plus a row in the settings screen's feed. When the stream (re)connects, clones
+ * already in attention with no notification showing, and not dismissed by the operator, are
+ * notified then.
  *
  * A foreground service started from the app. Its type follows [FgsPolicy]: `connectedDevice`
  * while a watch is connected, `dataSync` otherwise, checked every [PRESENCE_POLL_MS]. Only the
@@ -47,6 +49,7 @@ class AttentionService : LifecycleService() {
     private lateinit var notifier: Notifier
     private lateinit var settings: PhoneSettings
     private lateinit var feed: FeedStore
+    private lateinit var widget: WidgetUpdater
     private var loop: Job? = null
     private var presence: Job? = null
     private var backfill: Job? = null
@@ -74,6 +77,7 @@ class AttentionService : LifecycleService() {
         notifier = Notifier(this)
         settings = PhoneSettings(this)
         feed = FeedStore(this)
+        widget = WidgetUpdater(this, lifecycleScope)
         notifier.ensureChannels()
         runCatching { getSystemService(ConnectivityManager::class.java).registerDefaultNetworkCallback(networkCallback) }
             .onFailure { Log.w(TAG, "no network callback", it) }
@@ -212,7 +216,10 @@ class AttentionService : LifecycleService() {
     private suspend fun handle(event: WatchEvent, url: String, api: RmngApi, cache: SummaryCache, pusher: SummaryPusher) {
         when (event) {
             is WatchEvent.Summary -> {
-                cache.saveJson(event.json)
+                val now = System.currentTimeMillis()
+                // The server sends a summary on change and on connect: on connect it can be the cached one.
+                val savedAt = if (cache.saveJson(event.json, now)) now else cache.savedAt.first()
+                widget.onSummary(event.summary, savedAt)
                 val first = lastAttention == null
                 if (event.summary.attention != lastAttention) {
                     notifier.cancelAttentionExcept(event.summary.attention)

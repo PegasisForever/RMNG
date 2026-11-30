@@ -27,14 +27,17 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
@@ -50,11 +53,11 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.LifecycleResumeEffect
-import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.wear.compose.foundation.lazy.TransformingLazyColumn
 import androidx.wear.compose.foundation.lazy.TransformingLazyColumnItemScope
 import androidx.wear.compose.foundation.lazy.TransformingLazyColumnState
 import androidx.wear.compose.foundation.lazy.items
+import androidx.wear.compose.foundation.lazy.itemsIndexed
 import androidx.wear.compose.foundation.lazy.rememberTransformingLazyColumnState
 import androidx.wear.compose.material3.Button
 import androidx.wear.compose.material3.ButtonDefaults
@@ -68,11 +71,15 @@ import androidx.wear.compose.material3.Text
 import androidx.wear.compose.material3.lazy.TransformationSpec
 import androidx.wear.compose.material3.lazy.rememberTransformationSpec
 import androidx.wear.compose.material3.lazy.transformedHeight
+import androidx.wear.compose.material3.onehandedgesture.OneHandedGesturePriority
 import dev.rmng.watch.shared.CloneRow
 import dev.rmng.watch.shared.WatchSummary
+import dev.rmng.watch.wear.core.AttentionLead
 import dev.rmng.watch.wear.core.FleetGroups
 import dev.rmng.watch.wear.core.FleetHealth
 import dev.rmng.watch.wear.core.FleetModel
+import dev.rmng.watch.wear.core.LinkNotice
+import dev.rmng.watch.wear.core.Pinch
 import dev.rmng.watch.wear.core.Format
 import dev.rmng.watch.wear.core.StatusText
 import dev.rmng.watch.wear.data.FleetLive
@@ -82,8 +89,7 @@ import dev.rmng.watch.wear.ui.motion.AnimatedStatusDot
 import dev.rmng.watch.wear.ui.motion.BezelRing
 import dev.rmng.watch.wear.ui.motion.DotState
 import dev.rmng.watch.wear.ui.motion.ExpandSource
-import dev.rmng.watch.wear.ui.motion.Haptic
-import dev.rmng.watch.wear.ui.motion.HapticChoreographer
+import dev.rmng.watch.wear.io.Haptic
 import dev.rmng.watch.wear.ui.motion.LocalExpandOrigin
 import dev.rmng.watch.wear.ui.motion.LocalHaptics
 import dev.rmng.watch.wear.ui.motion.LocalMotion
@@ -95,33 +101,63 @@ import dev.rmng.watch.wear.ui.motion.ProvideLiveClock
 import dev.rmng.watch.wear.ui.motion.RingSegment
 import dev.rmng.watch.wear.ui.motion.RingState
 import dev.rmng.watch.wear.ui.motion.RollingNumber
+import dev.rmng.watch.wear.ui.motion.Ambient
+import dev.rmng.watch.wear.ui.motion.LocalAmbient
+import dev.rmng.watch.wear.ui.motion.border
+import dev.rmng.watch.wear.ui.motion.collectAsHeldState
+import dev.rmng.watch.wear.ui.motion.colors
+import dev.rmng.watch.wear.ui.motion.hiddenInAmbient
+import dev.rmng.watch.wear.ui.motion.ambientNumeral
+import dev.rmng.watch.wear.ui.motion.rememberDimmed
 import dev.rmng.watch.wear.ui.theme.RmngColors
 import dev.rmng.watch.wear.ui.theme.RmngType
 import dev.rmng.watch.wear.ui.theme.lineBox
 import kotlin.math.abs
 import kotlin.math.hypot
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.launch
 
+/**
+ * [notice]: what the fleet says about a deep link it could not follow, or not yet. [front]:
+ * nothing is open over the fleet, so a double pinch may open a clone.
+ */
 @Composable
-fun FleetScreen(onClone: (String) -> Unit, onUsage: () -> Unit, onSettings: () -> Unit, covered: Boolean = false) {
+fun FleetScreen(onClone: (String) -> Unit, onUsage: () -> Unit, onSettings: () -> Unit, covered: Boolean = false, notice: LinkNotice? = null, front: Boolean = true) {
     val graph = LocalContext.current.graph
-    val summary by graph.fleet.summary.collectAsStateWithLifecycle()
-    val savedAt by graph.fleet.savedAt.collectAsStateWithLifecycle()
-    val live by graph.fleet.live.collectAsStateWithLifecycle()
-    val status by graph.connection.status.collectAsStateWithLifecycle()
-    // The ring plays the attention buzz with its ripple while it is on screen.
-    if (!covered) {
-        LifecycleResumeEffect(graph) {
-            graph.fleet.claimAttentionHaptics(true)
-            onPauseOrDispose { graph.fleet.claimAttentionHaptics(false) }
+    val summary by graph.fleet.summary.collectAsHeldState()
+    val savedAt by graph.fleet.savedAt.collectAsHeldState()
+    val live by graph.fleet.live.collectAsHeldState()
+    val status by graph.connection.status.collectAsHeldState()
+    ClaimAttentionBuzz(graph.fleet::claimAttentionHaptics, covered)
+    FleetView(summary, savedAt, live, status, System.currentTimeMillis(), onClone, onUsage, onSettings, onRetry = graph.fleet::retry, covered = covered, notice = notice, front = front)
+}
+
+/**
+ * The ring plays the attention buzz with its ripple while it is on screen, so [claim] takes the
+ * buzz from the repository while the screen is resumed and not [covered]. Dimmed, the ring shows
+ * a new attention only on the tick, so it lets go and the repository buzzes at once instead.
+ */
+@Composable
+internal fun ClaimAttentionBuzz(claim: (Boolean) -> Unit, covered: Boolean) {
+    val dimmed = rememberDimmed()
+    if (!covered && !dimmed) {
+        LifecycleResumeEffect(claim) {
+            claim(true)
+            onPauseOrDispose { claim(false) }
         }
     }
-    FleetView(summary, savedAt, live, status, System.currentTimeMillis(), onClone, onUsage, onSettings, onRetry = graph.fleet::retry, covered = covered)
 }
 
 /**
  * The fleet: the bezel ring around the edge, the "need you" count rolling in the middle, the
- * clone rows under it. Pure: every input is a parameter, so screenshot tests drive it.
+ * clone rows under it. While the fleet is [front], a double pinch opens the clone the count
+ * leads with, after bringing its card into plain view when it stands low ([Pinch.fleet]).
+ * Pure: every input is a parameter, so screenshot tests drive it.
+ *
+ * In ambient the ring thins, the count is drawn in outline, the rows lose their fills to
+ * outlines and Retry hides (DESIGN.md, "Ambient"). The ring stays silent there and over the wake,
+ * as FleetScreen leaves the attention buzz to the repository then.
  */
 @Composable
 fun FleetView(
@@ -137,24 +173,53 @@ fun FleetView(
     /** Another screen is open over this one: the ring holds still. */
     covered: Boolean = false,
     state: TransformingLazyColumnState = rememberTransformingLazyColumnState(),
+    /** About a deep link the fleet could not follow, or not yet ([LinkNoticeChip]). */
+    notice: LinkNotice? = null,
+    /** Nothing is open over the fleet: a double pinch may open a clone. */
+    front: Boolean = true,
 ) {
     val motion = LocalMotion.current
+    val ambient = LocalAmbient.current
+    val dimmed = rememberDimmed()
     val health = StatusText.health(summary != null, live, status)
-    val rows = rememberStagedRows(summary?.let { FleetModel.rows(it) } ?: emptyList(), motion, state)
-    val attention = summary?.attention?.toSet() ?: emptySet()
+    val ordered = remember(summary) { summary?.let { FleetModel.rows(it) } ?: emptyList() }
+    val rows = rememberStagedRows(ordered, motion, state)
+    val attention = remember(summary) { summary?.attention?.toSet() ?: emptySet() }
     val origin = LocalExpandOrigin.current
     val entry = remember { EntryTracker() }
     if (rows.isNotEmpty()) entry.firstRows(rows)
 
-    val ids = rows.map { it.id }
-    val focused by remember(state, ids) { derivedStateOf { focusedRow(state, ids) } }
+    val rowKeys = remember(rows) { rows.associate { "c:" + it.id to it.id } }
+    val focused by remember(state, rowKeys) { derivedStateOf { focusedRow(state, rowKeys) } }
     var scrolled by remember { mutableStateOf(false) }
-    LaunchedEffect(state.isScrollInProgress) {
-        if (state.isScrollInProgress) scrolled = true else {
-            delay(HIGHLIGHT_LINGER_MS)
-            scrolled = false
+    // Read in a flow, not in composition: the flag flips off and on with every crown event.
+    LaunchedEffect(state) {
+        snapshotFlow { state.isScrollInProgress }.collectLatest { scrolling ->
+            if (scrolling) scrolled = true else {
+                delay(HIGHLIGHT_LINGER_MS)
+                scrolled = false
+            }
         }
     }
+    val segments = remember(rows, attention) {
+        rows.map { RingSegment(it.id, RingState.of(DotState.of(FleetModel.dot(it, it.id in attention))), alert = it.id in attention) }
+    }
+    val crown = rememberCardCrown(state)
+
+    // The double pinch opens the clone the count leads with. Its card carries the hint while it
+    // leads, and takes the pinch in plain view. Out of view, the list takes it and brings the
+    // card to the middle first.
+    val pinchOn = LocalPinch.current.enabled
+    val lead = if (pinchOn) remember(summary) { summary?.let { AttentionLead.of(it)?.id } } else null
+    val latestSummary by rememberUpdatedState(summary)
+    val latestFront by rememberUpdatedState(front)
+    val pinchTo by remember(state, pinchOn) {
+        derivedStateOf { if (pinchOn) Pinch.fleet(latestSummary, latestFront) { state.inPlainView("c:$it") } else null }
+    }
+    val leadSpot = rememberPinchSpot("fleet.lead")
+    val bringSpot = rememberPinchSpot("fleet.bring", OneHandedGesturePriority.Scrollable)
+    val haptics = LocalHaptics.current
+    val scope = rememberCoroutineScope()
 
     ProvideLiveClock(enabled = !covered) {
         BoxWithConstraints(Modifier.fillMaxSize()) {
@@ -177,16 +242,17 @@ fun FleetView(
                 state = state,
                 contentPadding = pad,
                 verticalArrangement = Arrangement.spacedBy(ROW_GAP),
-                modifier = Modifier.fillMaxSize().lens(lensClear - LENS_FADE, lensClear),
+                rotaryScrollableBehavior = crown.behavior,
+                modifier = Modifier.fillMaxSize().lens(lensClear - LENS_FADE, lensClear).then(crown.modifier),
             ) {
                     item(key = "header") {
                         Header(summary, health, live, status, savedAt, now, summaryInset, Modifier.transformedHeight(this, spec).contentMorph(this, spec))
                     }
-                    items(rows, key = { "c:" + it.id }) { row ->
+                    itemsIndexed(rows, key = { _, row -> "c:" + row.id }) { index, row ->
                         CloneCard(
                             row = row,
                             attention = row.id in attention,
-                            index = rows.indexOf(row),
+                            index = index,
                             entry = entry,
                             spec = spec,
                             motion = motion,
@@ -195,6 +261,8 @@ fun FleetView(
                                 origin.launch(row.id, source, color, corner)
                                 onClone(row.id)
                             },
+                            pinch = leadSpot.takeIf { row.id == lead },
+                            pinched = pinchTo?.let { it.open && it.id == row.id } == true,
                         )
                     }
                     summary?.ops?.takeIf { it.isNotEmpty() }?.let { ops ->
@@ -210,23 +278,28 @@ fun FleetView(
                             Modifier.transformedHeight(this, spec).fillMaxWidth().padding(top = 4.dp),
                             horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally),
                         ) {
-                            val colors = ButtonDefaults.filledTonalButtonColors(
-                                containerColor = RmngColors.Surface,
-                                contentColor = RmngColors.OnSurface,
-                                iconColor = RmngColors.OnSurface,
+                            val colors = ambient.colors(
+                                ButtonDefaults.filledTonalButtonColors(
+                                    containerColor = RmngColors.Surface,
+                                    contentColor = RmngColors.OnSurface,
+                                    iconColor = RmngColors.OnSurface,
+                                ),
                             )
+                            val border = ambient.border(RmngColors.Surface)
                             if (summary != null) {
                                 CompactButton(
                                     onClick = onUsage,
                                     icon = { ButtonIcon(Icons.Chart, null) },
                                     label = { Text("Usage", style = RmngType.LabelM) },
                                     colors = colors,
+                                    border = border,
                                 )
                             }
                             CompactButton(
                                 onClick = onSettings,
                                 icon = { ButtonIcon(Icons.Settings, "Settings") },
                                 colors = colors,
+                                border = border,
                             )
                         }
                     }
@@ -235,20 +308,32 @@ fun FleetView(
             // The ring's focus highlight is the scroll position here: no second indicator.
             val timeText: @Composable () -> Unit = { RmngTimeText(top = TIME_TOP) }
             if (health == FleetHealth.UNREACHABLE) {
-                ScreenScaffold(scrollState = state, scrollIndicator = null, timeText = timeText, edgeButton = { RetryEdgeButton(onRetry) }) { list(it) }
+                ScreenScaffold(scrollState = state, scrollIndicator = null, timeText = timeText, edgeButton = { RetryEdgeButton(onRetry, Modifier.hiddenInAmbient(ambient)) }) { list(it) }
             } else {
                 ScreenScaffold(scrollState = state, scrollIndicator = null, timeText = timeText) { list(it) }
             }
             // Covered, the ring does not claim the attention buzz, so the repository plays it.
             // The ring's own buzz would be a second one.
-            CompositionLocalProvider(LocalHaptics provides if (covered) HapticChoreographer.Silent else LocalHaptics.current) {
-                BezelRing(
-                    segments = rows.map { RingSegment(it.id, RingState.of(DotState.of(FleetModel.dot(it, it.id in attention))), alert = it.id in attention) },
-                    highlightKey = focused.takeIf { scrolled },
-                    unreachable = health == FleetHealth.UNREACHABLE,
-                    inset = RING_INSET,
-                    track = RING_TRACK,
-                )
+            BezelRing(
+                segments = segments,
+                highlightKey = focused.takeIf { scrolled },
+                unreachable = health == FleetHealth.UNREACHABLE,
+                inset = RING_INSET,
+                track = RING_TRACK,
+                silent = covered || dimmed,
+            )
+            LinkNoticeChip(notice, maxHeight, retry = health == FleetHealth.UNREACHABLE, Modifier.align(Alignment.BottomCenter))
+            pinchTo?.takeIf { !it.open }?.let { to ->
+                val row = rows.firstOrNull { it.id == to.id }
+                if (row != null) {
+                    PinchAction(bringSpot, "show ${row.displayTitle}") {
+                        haptics.play(Haptic.CLICK)
+                        // The header is item 0.
+                        val index = 1 + rows.indexOf(row)
+                        scope.launch { state.bringToMiddle(index, motion.reduced) }
+                    }
+                    PinchScrollHint(bringSpot, state)
+                }
             }
         }
     }
@@ -319,7 +404,7 @@ private fun Counts(summary: WatchSummary, health: FleetHealth, live: FleetLive, 
     val numberColor by animateColorAsState(if (need) RmngColors.AttnHi else RmngColors.OnSurface, motion.timed(Motion.SHORT_MS), label = "count color")
     val labelColor by animateColorAsState(if (need) RmngColors.AttnTx else RmngColors.OnSurfaceVar, motion.timed(Motion.SHORT_MS), label = "label color")
     // Main.dc.html: the count (t-num-xl), "need you" 2 dp under it, the summary line 3 dp under that.
-    RollingNumber(counts.attention, RmngType.NumXl, { numberColor }, description = "${counts.attention} need you")
+    RollingNumber(counts.attention, ambientNumeral(RmngType.NumXl), { numberColor }, description = "${counts.attention} need you")
     Spacer(Modifier.height(2.dp))
     TintedText("need you", RmngType.TitleM, { labelColor }, modifier = Modifier.lineBox(RmngType.TitleM))
     Spacer(Modifier.height(3.dp))
@@ -377,11 +462,12 @@ private fun CountPart(n: Int, label: String, color: Color, separator: Boolean) {
 }
 
 @Composable
-private fun RetryEdgeButton(onRetry: () -> Unit) {
+private fun RetryEdgeButton(onRetry: () -> Unit, modifier: Modifier) {
     val press = remember { MutableInteractionSource() }
     PressHaptic(press, Haptic.CLICK)
     EdgeButton(
         onClick = onRetry,
+        modifier = modifier,
         buttonSize = EdgeButtonSize.Small,
         interactionSource = press,
         colors = ButtonDefaults.buttonColors(containerColor = RmngColors.Surface, contentColor = RmngColors.OnSurface, iconColor = RmngColors.OnSurface),
@@ -419,18 +505,29 @@ private fun TransformingLazyColumnItemScope.CloneCard(
     motion: MotionSpec,
     side: androidx.compose.ui.unit.Dp,
     onOpen: (ExpandSource, Color, Float) -> Unit,
+    /** The hint, on the card the count leads with. */
+    pinch: PinchSpot? = null,
+    /** The card takes the double pinch now. */
+    pinched: Boolean = false,
 ) {
     val dot = DotState.of(FleetModel.dot(row, attention))
     val look = RowLook.of(dot)
     val density = LocalDensity.current
+    val ambient = LocalAmbient.current
     val wipeOrigin = with(density) { (ROW_PAD_START + ROW_DOT / 2).toPx() }
     val corner = with(density) { ROW_CORNER.toPx() }
-    val painter = remember { WipePainter(look.surface, wipeOrigin) }
+    val painter = remember { WipePainter(look.surface, wipeOrigin, ambient) }
     LaunchedEffect(look.surface) { painter.wipeTo(look.surface, motion) }
     val titleColor by animateColorAsState(look.title, motion.timed(Motion.SHORT_MS), label = "row title")
     val subColor by animateColorAsState(look.subtitle, motion.timed(Motion.SHORT_MS), label = "row subtitle")
     val recede by animateFloatAsState(if (look.recedes) IDLE_SCALE else 1f, motion.settle(), label = "row recede")
     val source = remember { ExpandSource() }
+    // A deep link opens the clone out of this card ([ExpandOrigin.launchFromCard]).
+    val origin = LocalExpandOrigin.current
+    DisposableEffect(origin, row.id, source) {
+        origin.register(row.id, source, { painter.current }, corner)
+        onDispose { origin.unregister(row.id, source) }
+    }
     val rise = remember(row.id) { Animatable(if (entry.animates(row.id)) 0f else 1f) }
     LaunchedEffect(rise) {
         if (rise.value < 1f) {
@@ -443,55 +540,64 @@ private fun TransformingLazyColumnItemScope.CloneCard(
     // The server writes a gear before tool activity. The row draws its own.
     val activity = row.host.activity?.takeIf { row.host.busy && it.isNotBlank() }?.removePrefix("⚙")?.trim()
     val subtitle = Format.cloneSubtitle(row, attention)
-    Button(
-        onClick = { onOpen(source, painter.current, corner) },
-        containerPainter = painter,
-        shape = RoundedCornerShape(ROW_CORNER),
-        modifier = Modifier
-            .animateItem(
-                fadeInSpec = motion.enter(Motion.MEDIUM_MS),
-                placementSpec = motion.settle(IntOffset(1, 1)),
-                fadeOutSpec = motion.exit(Motion.SHORT_MS),
+    PinchHaptics {
+        Button(
+            onClick = { onOpen(source, painter.current, corner) },
+            containerPainter = painter,
+            shape = RoundedCornerShape(ROW_CORNER),
+            border = ambient.border(look.surface),
+            modifier = Modifier
+                .animateItem(
+                    fadeInSpec = motion.enter(Motion.MEDIUM_MS),
+                    placementSpec = motion.settle(IntOffset(1, 1)),
+                    fadeOutSpec = motion.exit(Motion.SHORT_MS),
+                )
+                .transformedHeight(this, spec)
+                .padding(horizontal = side)
+                .fillMaxWidth()
+                .graphicsLayer {
+                    val p = rise.value
+                    translationY = (1f - p) * 24.dp.toPx()
+                    alpha = p.coerceIn(0f, 1f) * if (row.muted) 0.6f else 1f
+                    // The receding scale sits on the row, from its top center, so the rise and the
+                    // list's own morph keep their own transforms.
+                    scaleX = recede
+                    scaleY = recede
+                    transformOrigin = TransformOrigin(0.5f, 0f)
+                }
+                .then(with(source) { Modifier.container() })
+                .pinch(pinch.takeIf { pinched }, "open ${row.displayTitle}", press) { onOpen(source, painter.current, corner) },
+            transformation = SurfaceTransformation(spec),
+            contentPadding = if (look.recedes) RECEDED_PADDING else ROW_PADDING,
+            interactionSource = press,
+        ) {
+            AnimatedStatusDot(
+                dot,
+                with(source) { Modifier.part("dot") }.align(if (look.recedes) Alignment.CenterVertically else Alignment.Top).padding(top = if (look.recedes) 0.dp else ROW_DOT_TOP),
+                size = ROW_DOT,
             )
-            .transformedHeight(this, spec)
-            .padding(horizontal = side)
-            .fillMaxWidth()
-            .graphicsLayer {
-                val p = rise.value
-                translationY = (1f - p) * 24.dp.toPx()
-                alpha = p.coerceIn(0f, 1f) * if (row.muted) 0.6f else 1f
-                // The receding scale sits on the row, from its top center, so the rise and the
-                // list's own morph keep their own transforms.
-                scaleX = recede
-                scaleY = recede
-                transformOrigin = TransformOrigin(0.5f, 0f)
+            Spacer(Modifier.width(ROW_DOT_GAP))
+            val text: @Composable (Modifier) -> Unit = { m ->
+                Column(m, verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    TintedText(
+                        row.displayTitle,
+                        if (look.recedes) RmngType.TitleM.copy(fontWeight = FontWeight(500)) else RmngType.TitleM,
+                        { titleColor },
+                        maxLines = 3,
+                        modifier = with(source) { Modifier.part("title") },
+                    )
+                    when {
+                        // Main.dc.html: an idle row is one line.
+                        look.recedes -> Unit
+                        // A working row shows what it runs, as a command line.
+                        activity != null && dot == DotState.WORKING -> CommandLine(activity, { subColor }, maxLines = 2)
+                        else -> TintedText(subtitle, RmngType.LabelS, { subColor }, maxLines = 2)
+                    }
+                }
             }
-            .then(with(source) { Modifier.container() }),
-        transformation = SurfaceTransformation(spec),
-        contentPadding = if (look.recedes) RECEDED_PADDING else ROW_PADDING,
-        interactionSource = press,
-    ) {
-        AnimatedStatusDot(
-            dot,
-            with(source) { Modifier.part("dot") }.align(if (look.recedes) Alignment.CenterVertically else Alignment.Top).padding(top = if (look.recedes) 0.dp else ROW_DOT_TOP),
-            size = ROW_DOT,
-        )
-        Spacer(Modifier.width(ROW_DOT_GAP))
-        Column(Modifier.weight(1f).align(Alignment.CenterVertically), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-            TintedText(
-                row.displayTitle,
-                if (look.recedes) RmngType.TitleM.copy(fontWeight = FontWeight(500)) else RmngType.TitleM,
-                { titleColor },
-                maxLines = 3,
-                modifier = with(source) { Modifier.part("title") },
-            )
-            when {
-                // Main.dc.html: an idle row is one line.
-                look.recedes -> Unit
-                // A working row shows what it runs, as a command line.
-                activity != null && dot == DotState.WORKING -> CommandLine(activity, { subColor }, maxLines = 2)
-                else -> TintedText(subtitle, RmngType.LabelS, { subColor }, maxLines = 2)
-            }
+            val textBox = Modifier.weight(1f).align(Alignment.CenterVertically)
+            // The hint stands in for the title and its line. The dot keeps the state in view.
+            if (pinch != null) PinchHint(pinch, textBox, tint = look.title) { text(Modifier.fillMaxWidth()) } else text(textBox)
         }
     }
 }
@@ -534,10 +640,11 @@ private val TIME_TOP = 22.dp
 
 /**
  * A card background that changes color with a wipe: the new color grows as a circle from the
- * status dot across the card in [Motion.SHORT_MS]. Drawn in the draw phase only.
+ * status dot across the card in [Motion.SHORT_MS]. Drawn in the draw phase only. It fades out
+ * in ambient, where the card's border stands in for it.
  */
 @Stable
-private class WipePainter(initial: Color, private val originX: Float) : Painter() {
+private class WipePainter(initial: Color, private val originX: Float, private val ambient: Ambient) : Painter() {
     private var base by mutableStateOf(initial)
     private var next by mutableStateOf(initial)
     private val progress = Animatable(1f)
@@ -548,11 +655,13 @@ private class WipePainter(initial: Color, private val originX: Float) : Painter(
     override val intrinsicSize: Size get() = Size.Unspecified
 
     override fun DrawScope.onDraw() {
+        val shown = 1f - ambient.dim
+        if (shown <= 0f) return
         val p = progress.value
-        drawRect(base)
+        drawRect(base, alpha = shown)
         if (next != base && p > 0f) {
             val reach = hypot(size.width, size.height)
-            drawCircle(next, radius = reach * p, center = Offset(originX, size.height / 2f))
+            drawCircle(next, radius = reach * p, center = Offset(originX, size.height / 2f), alpha = shown)
         }
     }
 
@@ -612,15 +721,24 @@ private fun rememberStagedRows(rows: List<CloneRow>, motion: MotionSpec, state: 
     return shown
 }
 
-/** The clone row nearest the middle of the screen: the row the crown is on. */
-private fun focusedRow(state: TransformingLazyColumnState, ids: List<String>): String? {
+/**
+ * The clone row nearest the middle of the screen: the row the crown is on. [rowKeys] maps each
+ * row's list key to its clone id. It runs on every scroll frame, so it allocates nothing.
+ */
+private fun focusedRow(state: TransformingLazyColumnState, rowKeys: Map<String, String>): String? {
     val info = state.layoutInfo
     val mid = info.viewportSize.height / 2
-    val idSet = ids.toHashSet()
-    return info.visibleItems
-        .filter { (it.key as? String)?.removePrefix("c:")?.let { k -> (it.key as String).startsWith("c:") && k in idSet } == true }
-        .minByOrNull { abs(it.offset + it.transformedHeight / 2 - mid) }
-        ?.let { (it.key as String).removePrefix("c:") }
+    var nearest: String? = null
+    var distance = Int.MAX_VALUE
+    for (item in info.visibleItems) {
+        val id = rowKeys[item.key] ?: continue
+        val d = abs(item.offset + item.transformedHeight / 2 - mid)
+        if (d < distance) {
+            nearest = id
+            distance = d
+        }
+    }
+    return nearest
 }
 
 /**

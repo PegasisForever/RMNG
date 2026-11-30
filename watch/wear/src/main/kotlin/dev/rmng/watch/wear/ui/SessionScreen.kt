@@ -19,28 +19,31 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.key
-import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.zIndex
 import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
-import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.repeatOnLifecycle
 import androidx.lifecycle.viewModelScope
 import androidx.lifecycle.viewmodel.compose.viewModel
@@ -54,6 +57,7 @@ import androidx.wear.compose.material3.Text
 import androidx.wear.compose.material3.lazy.TransformationSpec
 import androidx.wear.compose.material3.lazy.rememberTransformationSpec
 import androidx.wear.compose.material3.lazy.transformedHeight
+import androidx.wear.compose.material3.onehandedgesture.OneHandedGesturePriority
 import dev.rmng.watch.shared.Agent
 import dev.rmng.watch.shared.AgentSession
 import dev.rmng.watch.shared.RmngHttpException
@@ -66,7 +70,11 @@ import dev.rmng.watch.wear.core.Format
 import dev.rmng.watch.wear.core.Karaoke
 import dev.rmng.watch.wear.core.Line
 import dev.rmng.watch.wear.core.Link
+import dev.rmng.watch.wear.core.Neighbors
+import dev.rmng.watch.wear.core.OwnAction
+import dev.rmng.watch.wear.core.Pinch
 import dev.rmng.watch.wear.core.SendFailure
+import dev.rmng.watch.wear.core.SessionPinch
 import dev.rmng.watch.wear.core.SessionUi
 import dev.rmng.watch.wear.core.Words
 import dev.rmng.watch.wear.graph
@@ -74,11 +82,15 @@ import dev.rmng.watch.wear.io.Reading
 import dev.rmng.watch.wear.io.rememberVoice
 import dev.rmng.watch.wear.net.followRoute
 import dev.rmng.watch.wear.net.reason
+import dev.rmng.watch.wear.ui.motion.collectAsHeldState
 import dev.rmng.watch.wear.ui.motion.BezelHalo
 import dev.rmng.watch.wear.ui.motion.ContainerTransformScope
 import dev.rmng.watch.wear.ui.motion.FlightLayer
 import dev.rmng.watch.wear.ui.motion.FlightStart
 import dev.rmng.watch.wear.ui.motion.HaloState
+import dev.rmng.watch.wear.io.Haptic
+import dev.rmng.watch.wear.ui.motion.LocalExpandOrigin
+import dev.rmng.watch.wear.ui.motion.LocalHaptics
 import dev.rmng.watch.wear.ui.motion.LocalMotion
 import dev.rmng.watch.wear.ui.motion.Motion
 import dev.rmng.watch.wear.ui.motion.OrbTint
@@ -92,24 +104,31 @@ import androidx.compose.foundation.gestures.animateScrollBy
 import androidx.compose.foundation.layout.BoxScope
 import kotlin.coroutines.cancellation.CancellationException
 import kotlin.math.sqrt
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.withContext
 
-class SessionViewModel(graph: AppGraph, val clone: String, val sid: String) : ActionViewModel(graph) {
-    private val _ui = MutableStateFlow(SessionUi())
+/** [seed]: the sessions list's card of this session, shown until the stream answers. */
+class SessionViewModel(graph: AppGraph, val clone: String, val sid: String, seed: AgentSession? = null) : ActionViewModel(graph) {
+    private val _ui = MutableStateFlow(SessionUi.seeded(seed))
     val ui: StateFlow<SessionUi> = _ui
+    private var prefetching = false
 
     /**
      * Follows the session's event stream until the session ends or the caller is cancelled
      * (the screen runs it while it is started). It reopens on the new path when the transport
      * changes. New assistant text is read aloud when auto read is on.
+     *
+     * The stream is parsed, decoded and folded on [Dispatchers.Default], so a burst of records
+     * never stalls a frame or the crown. Only the speech queue runs on the main thread.
      */
-    suspend fun run() {
-        if (_ui.value.link == Link.ENDED) return
+    suspend fun run() = withContext(Dispatchers.Default) {
+        if (_ui.value.link == Link.ENDED) return@withContext
         followRoute(
             routes = graph.connection.routeEpoch,
             open = { graph.api.sessionEvents(clone, sid, tail = TAIL, full = true).asSessionEvents() },
@@ -118,7 +137,8 @@ class SessionViewModel(graph: AppGraph, val clone: String, val sid: String) : Ac
                 _ui.update { it.onEvent(e) }
                 if (e is SessionEvent.Record && graph.prefs.value.autoRead) {
                     val now = _ui.value
-                    now.fresh.filter { it !in before }.forEach { key -> now.freshSaid(key)?.let { graph.speaker.enqueue(it.text, key) } }
+                    val said = now.fresh.filter { it !in before }.mapNotNull { key -> now.freshSaid(key)?.let { key to it.text } }
+                    if (said.isNotEmpty()) withContext(Dispatchers.Main) { said.forEach { (key, text) -> graph.speaker.enqueue(text, key) } }
                 }
                 _ui.value.link != Link.ENDED
             },
@@ -127,6 +147,25 @@ class SessionViewModel(graph: AppGraph, val clone: String, val sid: String) : Ac
                 _ui.value.link != Link.ENDED
             },
         )
+    }
+
+    /**
+     * Loads the newest records once, ahead of the stream, so a switch to this session shows its
+     * transcript on its first frame. A failed load can be asked for again.
+     */
+    fun prefetch() {
+        if (prefetching || _ui.value.view.records.isNotEmpty()) return
+        prefetching = true
+        viewModelScope.launch {
+            try {
+                val detail = withContext(Dispatchers.Default) { graph.api.session(clone, sid, tail = TAIL, full = true) }
+                _ui.update { it.prefetched(detail) }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                prefetching = false
+            }
+        }
     }
 
     /** Sends [text]: its bubble shows at once at the end of the thread. Returns the bubble's key. */
@@ -143,11 +182,17 @@ class SessionViewModel(graph: AppGraph, val clone: String, val sid: String) : Ac
         post(key, s.text, s.now)
     }
 
+    /**
+     * A delivered send starts the clone's Live Update, its chronometer counting from the tap. The
+     * run it starts is the operator's own, so it plays no fleet haptic.
+     */
     private fun post(key: String, text: String, now: Boolean) {
+        val at = System.currentTimeMillis()
         viewModelScope.launch {
             try {
-                val r = graph.api.sendToSession(clone, sid, text, now)
+                val r = graph.fleetBeats.owned(clone, OwnAction.STARTS_RUN) { graph.api.sendToSession(clone, sid, text, now) }
                 _ui.update { it.sent(key, r.via) }
+                graph.liveUpdates.sent(clone, at)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -158,7 +203,11 @@ class SessionViewModel(graph: AppGraph, val clone: String, val sid: String) : Ac
         }
     }
 
-    fun key(name: String) = act("Pressed ${KEY_NAMES[name] ?: name}") { graph.api.sendKeys(clone, sid, listOf(name)) }
+    fun key(name: String) = act("Pressed ${KEY_NAMES[name] ?: name}") {
+        graph.fleetBeats.owned(clone, if (name == ESC_KEY) OwnAction.ENDS_RUN else OwnAction.STARTS_RUN) {
+            graph.api.sendKeys(clone, sid, listOf(name))
+        }
+    }
 
     fun toggle(key: String) = _ui.update { it.toggle(key) }
 
@@ -184,7 +233,7 @@ class SessionViewModel(graph: AppGraph, val clone: String, val sid: String) : Ac
 
     companion object {
         const val TAIL = 24
-        private val KEY_NAMES = mapOf("Escape" to "Esc")
+        private val KEY_NAMES = mapOf(ESC_KEY to "Esc")
     }
 }
 
@@ -209,35 +258,57 @@ class SessionActions(
     val toggle: (String) -> Unit = {},
     val readAloud: () -> Unit = {},
     val stopReading: () -> Unit = {},
+    /** Opens the clone in the web app on the phone. Null: the thread offers no Open on phone. */
+    val openOnPhone: (() -> Unit)? = null,
 )
 
+/**
+ * The view model of [sid], kept by the destination the session opened in, so a session the
+ * deck comes back to shows its transcript at once. [seed] counts only when it is created.
+ */
 @Composable
-fun SessionScreen(clone: String, sid: String, transform: ContainerTransformScope? = null) {
+fun sessionViewModel(clone: String, sid: String, seed: AgentSession? = null): SessionViewModel {
     val graph = LocalContext.current.graph
-    val vm = viewModel(key = "session:$clone/$sid") { SessionViewModel(graph, clone, sid) }
-    val ui by vm.ui.collectAsStateWithLifecycle()
-    val notice by vm.notice.collectAsStateWithLifecycle()
-    val busy by vm.busy.collectAsStateWithLifecycle()
-    val prefs by graph.prefs.collectAsStateWithLifecycle()
-    val speaking by graph.speaker.speaking.collectAsStateWithLifecycle()
-    val reading by graph.speaker.reading.collectAsStateWithLifecycle()
+    return viewModel(key = "session:$clone/$sid") { SessionViewModel(graph, clone, sid, seed) }
+}
+
+/**
+ * One agent session, live. In a [SessionDeck], only the [active] session streams: one that
+ * stops being shown stops its stream and cannot read aloud after the switch.
+ */
+@Composable
+fun SessionScreen(
+    clone: String,
+    sid: String,
+    transform: ContainerTransformScope? = null,
+    seed: AgentSession? = null,
+    active: Boolean = true,
+    deck: SessionDeck? = null,
+) {
+    val graph = LocalContext.current.graph
+    val vm = sessionViewModel(clone, sid, seed)
+    val ui by vm.ui.collectAsHeldState()
+    val notice by vm.notice.collectAsHeldState()
+    val busy by vm.busy.collectAsHeldState()
+    val prefs by graph.prefs.collectAsHeldState()
+    val speaking by graph.speaker.speaking.collectAsHeldState()
+    val reading by graph.speaker.reading.collectAsHeldState()
 
     val lifecycle = LocalLifecycleOwner.current.lifecycle
-    LaunchedEffect(vm, lifecycle) { lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) { vm.run() } }
+    LaunchedEffect(vm, lifecycle, active) {
+        if (active) lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) { vm.run() }
+    }
     // The screen can close while its view model lives on (it opens over the sessions list):
-    // reading aloud ends with the screen.
-    androidx.compose.runtime.DisposableEffect(vm) { onDispose { vm.stopReading() } }
+    // reading aloud ends with the screen, unless the deck already moved on to another session.
+    val shownAtDispose by rememberUpdatedState(active)
+    androidx.compose.runtime.DisposableEffect(vm) { onDispose { if (shownAtDispose) vm.stopReading() } }
 
-    val chrome = rememberThreadChrome()
+    // The view model outlives the screen: rows that arrived while it showed before never play again.
+    val chrome = rememberThreadChrome(played = ui.fresh)
     val title = ui.view.session?.displayTitle ?: sid.take(8)
     val voice = rememberVoice("Say to $title", prefs.quickReplies) { text, now -> chrome.fromSpeak(vm.send(text, now), text) }
-    var now by remember { mutableLongStateOf(System.currentTimeMillis()) }
-    LaunchedEffect(Unit) {
-        while (true) {
-            delay(15_000)
-            now = System.currentTimeMillis()
-        }
-    }
+    val now = rememberNow()
+    val handoff = rememberPhoneHandoff()
 
     SessionView(
         ui = ui,
@@ -256,10 +327,14 @@ fun SessionScreen(clone: String, sid: String, transform: ContainerTransformScope
             toggle = vm::toggle,
             readAloud = vm::readAloud,
             stopReading = vm::stopReading,
+            openOnPhone = { handoff.open(clone) },
         ),
         chrome = chrome,
         transform = transform,
+        deck = deck,
+        active = active,
     )
+    HandoffDialogs(handoff)
 }
 
 /**
@@ -269,7 +344,10 @@ fun SessionScreen(clone: String, sid: String, transform: ContainerTransformScope
  * session turns the halo amber and scrolls its question to the top: the numbered options, then
  * the number keys, rising, and Esc as the edge button, which grows as the list reaches its end.
  * Speak opens the voice orb, and what the operator says lands in the thread as a green bubble.
- * Pure: screenshot tests drive it.
+ * In a [deck], "Next session" and "Previous session" move to the neighbors in the sessions list.
+ * A tool result longer than the watch shows ends with Open on phone ([SessionActions.openOnPhone]).
+ * A double pinch goes to the newest row, then presses Speak ([Pinch.session]), only while the
+ * session is [active]. Pure: screenshot tests drive it.
  */
 @Composable
 fun SessionView(
@@ -286,8 +364,11 @@ fun SessionView(
     chrome: ThreadChrome = rememberThreadChrome(),
     transform: ContainerTransformScope? = null,
     state: TransformingLazyColumnState = rememberTransformingLazyColumnState(),
+    deck: SessionDeck? = null,
+    active: Boolean = true,
 ) {
     val motion = LocalMotion.current
+    val haptics = LocalHaptics.current
     val session = ui.view.session
     val title = session?.displayTitle ?: sid.take(8)
     val canSend = session?.canSend == true && ui.link != Link.ENDED
@@ -320,6 +401,8 @@ fun SessionView(
         // to show whole (the 41 mm screen, "Maybe sent" with its reason).
         keepTop = rows.lastOrNull()?.takeIf { awaitingReply }?.key,
         keepTopInset = RECORD_GAP,
+        // A question keeps the place its scroll gives it while rows arrive above it.
+        hold = ask != null,
         onSettled = { chrome.arrivals.settle() },
     )
     fun sendNow(text: String, now: Boolean, start: (String) -> FlightStart?) {
@@ -331,6 +414,20 @@ fun SessionView(
             follow.toEnd()
         }
     }
+
+    // The double pinch: back to the newest row first, then Speak. Read only while it is on, so
+    // a watch without it never recomposes for it.
+    val pinchOn = LocalPinch.current.enabled
+    val pinch = if (!pinchOn) SessionPinch.NONE else Pinch.session(
+        shown = active && transform?.moving != true,
+        loading = rows.isEmpty() && ui.link == Link.CONNECTING,
+        covered = voice.request != null || repliesOpen,
+        waiting = ask != null,
+        following = follow.stick,
+        canSpeak = canSend && !busy,
+    )
+    val speakSpot = rememberPinchSpot("session.speak")
+    val endSpot = rememberPinchSpot("session.end", OneHandedGesturePriority.Scrollable)
 
     // Interrupt, Speak and Read aloud: lowered and faded while the session waits.
     val bar = animateFloatAsState(if (waitingKeys) 0f else 1f, if (waitingKeys) motion.exit(Motion.SHORT_MS) else motion.settle(), label = "bar")
@@ -346,17 +443,36 @@ fun SessionView(
         }
     }
 
-    // Reading aloud: bring the message being read into view.
+    // Reading aloud: bring the message being read into view, while the thread follows. An
+    // operator reading further up stays where they are, and so does a question at the top.
     val readKey = reading?.key
+    val currentRows by rememberUpdatedState(rows)
     LaunchedEffect(readKey) {
-        val i = readKey?.let { k -> rows.indexOfFirst { it.key == k } } ?: -1
-        if (i < 0) return@LaunchedEffect
-        val visible = state.layoutInfo.visibleItems.any { it.key == readKey }
-        if (!visible) state.animateScrollToItem(i + ITEMS_BEFORE_ROWS)
+        if (readKey == null) return@LaunchedEffect
+        follow.awaitQuiet()
+        val i = currentRows.indexOfFirst { it.key == readKey }
+        if (i < 0 || !follow.stick || follow.hold || state.layoutInfo.visibleItems.any { it.key == readKey }) return@LaunchedEffect
+        follow.own { state.animateScrollToItem(i + ITEMS_BEFORE_ROWS) }
     }
 
+    val neighbors = deck?.neighbors(sid) ?: Neighbors.NONE
+    val deckActions = remember(deck, sid, neighbors) { Modifier.deckActions(deck, sid, neighbors) }
+    // The crown's pull toward a neighbor waits while the transcript loads, the orb or the reply
+    // sheet is open, a bubble flies, a notice shows, or the session is not fully open (it is
+    // still growing from its card, or a back gesture shows the list).
+    val busyScreen = rememberUpdatedState((rows.isEmpty() && ui.link == Link.CONNECTING) || voice.request != null || repliesOpen || notice != null)
+    val origin = LocalExpandOrigin.current
+    val peekCorner = with(LocalDensity.current) { PEEK_CORNER.toPx() }
+    val pull = remember(deck, sid, state, chrome, origin, peekCorner) {
+        deck?.let { PullSlot(it, sid, state, peekCorner) { busyScreen.value || chrome.deck.inFlight || !origin.hidden } }
+    }
+    if (pull != null) {
+        LaunchedEffect(pull) { snapshotFlow { pull.blockedNow }.collect { if (it) pull.deck.drop(pull) } }
+        // A record moved the end: the operator sees it first, and a new stop at the end arms again.
+        LaunchedEffect(pull) { snapshotFlow { state.canScrollForward }.collect { if (it) pull.deck.drop(pull) } }
+    }
     ProvideLiveClock {
-        BoxWithConstraints(Modifier.fillMaxSize().tapAnywhere(speaking) { actions.stopReading() }) {
+        BoxWithConstraints(Modifier.fillMaxSize().tapAnywhere(speaking) { actions.stopReading() }.then(deckActions)) {
             val screen = this
             val density = LocalDensity.current
             val geometry = with(density) { remember(maxWidth, maxHeight) { SpeakGeometry.of(maxWidth.toPx(), maxHeight.toPx(), this) } }
@@ -366,19 +482,32 @@ fun SessionView(
             val listTop = maxHeight * LIST_TOP
             val sideGap = maxWidth * LIST_SIDE
             val clearance = with(density) { (constraints.maxHeight - geometry.transcriptBottom).toDp() }
-            // The ask item's top is the record gap over its question.
-            val askTop = with(density) { (maxHeight * ASK_TOP - RECORD_GAP).roundToPx() }
+            val askTop = density.askTop(maxHeight)
             // A question scrolls to the top of the screen, under the status line.
             val askIndex = ITEMS_BEFORE_ROWS + rows.size
+            val currentAskIndex by rememberUpdatedState(askIndex)
+            // The scroll may wait past a drop of the wrist: it moves as the screen is then.
+            val currentMotion by rememberUpdatedState(motion)
+            // The transcript lifts away from the end the crown pulls past, out of the peek's way.
+            val lift = with(density) {
+                if (pull == null || motion.reduced) 0f else minOf(MAX_LIFT.toPx(), LIFT_SHARE * (geometry.transcriptBottom - (statusTop + STATUS_HEIGHT).toPx()))
+            }
+            val lifts = remember(pull, lift) {
+                if (pull == null || lift <= 0f) Modifier else Modifier.graphicsLayer { translationY = -pull.deck.pullOf(pull.sid) * lift }
+            }
             LaunchedEffect(ask?.question, ask?.options, ask != null) {
                 if (ask == null) return@LaunchedEffect
-                // Its items lay out on the next frame.
-                snapshotFlow { state.layoutInfo.totalItemsCount }.first { it > askIndex }
+                // Its items lay out on the next frame. It goes after the thread's first jump to
+                // its end, which would undo it, and waits while the operator scrolls. Rows that
+                // load meanwhile move its index.
+                snapshotFlow { state.layoutInfo.totalItemsCount }.first { it > currentAskIndex }
+                follow.awaitOpen()
+                follow.awaitQuiet()
                 follow.own {
-                    if (state.layoutInfo.visibleItems.none { it.key == ASK_KEY }) state.scrollToItem(askIndex)
+                    if (state.layoutInfo.visibleItems.none { it.key == ASK_KEY }) state.scrollToItem(currentAskIndex)
                     val item = state.layoutInfo.visibleItems.firstOrNull { it.key == ASK_KEY } ?: return@own
                     val by = (item.offset - askTop).toFloat()
-                    if (motion.reduced) state.scroll { scrollBy(by) } else state.animateScrollBy(by, motion.settle())
+                    if (currentMotion.reduced) state.scroll { scrollBy(by) } else state.animateScrollBy(by, currentMotion.settle())
                     // The spring may stop a pixel short: land exactly.
                     val rest = state.layoutInfo.visibleItems.firstOrNull { it.key == ASK_KEY }?.let { (it.offset - askTop).toFloat() } ?: 0f
                     if (rest != 0f) state.scroll { scrollBy(rest) }
@@ -392,17 +521,24 @@ fun SessionView(
                 // never passes over a ring).
                 ScreenScaffold(scrollState = state, timeText = {}, edgeButton = esc, scrollIndicator = null) { padding ->
                     val bottom = if (waitingKeys) padding.calculateBottomPadding() else clearance
+                    val peekTop = statusTop + STATUS_HEIGHT + PEEK_GAP
+                    val peekBottom = bottom + PEEK_GAP
+                    // Rows dissolve as they near the peek, never running under it.
+                    val cut: () -> Float = { pull?.cut() ?: 0f }
+                    val cutShown: () -> Float = { pull?.bandCleared() ?: 0f }
                     Box(
                         Modifier
                             .fillMaxSize()
-                            .threadFade(top = statusTop + STATUS_HEIGHT, bottom = clearance, below = { below.value })
+                            .threadFade(top = statusTop + STATUS_HEIGHT, bottom = clearance, below = { below.value }, cut = cut, cutShown = cutShown)
                             .then(if (ask != null) Modifier.lens(screen.maxWidth / 2 - WAIT_LENS_CLEAR - WAIT_LENS_FADE, screen.maxWidth / 2 - WAIT_LENS_CLEAR) else Modifier),
                     ) {
                         TransformingLazyColumn(
                             state = state,
+                            modifier = lifts.crownInput(follow.crown).then(pull?.modifier ?: Modifier).nestedScroll(follow.input),
                             contentPadding = PaddingValues(start = sideGap, end = sideGap, top = listTop, bottom = bottom),
                             // Each item carries its own gap above it: records, options and keys differ.
                             verticalArrangement = Arrangement.spacedBy(0.dp),
+                            rotaryScrollableBehavior = rememberCrownBehavior(state),
                         ) {
                             item(key = "title") {
                                 // The session's title heads its transcript and scrolls with it.
@@ -420,7 +556,8 @@ fun SessionView(
                             }
                             for ((i, line) in rows.withIndex()) {
                                 val prev = rows.getOrNull(i - 1)
-                                item(key = line.key) {
+                                // A bubble, agent text, a tool line and a note reuse only their own kind's slots.
+                                item(key = line.key, contentType = line::class) {
                                     ThreadRow(
                                         line = line,
                                         firstOfRun = line.sidechain && (prev == null || !prev.sidechain || prev.agent != line.agent),
@@ -491,6 +628,13 @@ fun SessionView(
                             }
                         }
                     }
+                    // Over the thread and outside its fade and lens, which would dim and clip it.
+                    // The scaffold places its content without aligning it: the peeks get a box.
+                    if (pull != null) {
+                        Box(Modifier.fillMaxSize()) {
+                            FlowPeeks(pull, neighbors, now, top = peekTop, bottom = peekBottom, side = sideGap)
+                        }
+                    }
                 }
 
                 // The list opens at its end, so its title is above the fold: the card's title
@@ -539,13 +683,22 @@ fun SessionView(
                     onSpeak = { now, from -> voice.speak(now, from) },
                     onRead = actions.readAloud,
                     modifier = Modifier.reveal(2),
+                    pinch = speakSpot.takeIf { pinch == SessionPinch.SPEAK },
                 )
 
                 UnseenPill(follow, bottom = clearance - 4.dp)
                 NoticeChip(notice, Modifier.align(Alignment.BottomCenter).padding(bottom = clearance + 2.dp))
+                if (pinch == SessionPinch.TO_END) {
+                    PinchAction(endSpot, "go to the newest message") {
+                        haptics.play(Haptic.CLICK)
+                        scope.launch { follow.toEnd() }
+                    }
+                    PinchScrollHint(endSpot, state)
+                }
             }
 
-            ThreadOrb(voice, title, chrome) { text, now, orb ->
+            // A pinch sends only what does not answer a question or a prompt.
+            ThreadOrb(voice, title, chrome, pinch = ask == null && canSend) { text, now, orb ->
                 sendNow(text, now) { FlightStart.Orb(orb, if (now) OrbTint.INTERRUPT else OrbTint.SPEAK) }
             }
 
@@ -590,6 +743,9 @@ private const val LIST_SIDE = 52f / 456f
 
 /** Waiting.dc.html: the question's top, y 116 px. */
 private const val ASK_TOP = 116f / 456f
+
+/** Where the ask item's top rests on a screen [height] tall: the record gap over its question. */
+internal fun Density.askTop(height: Dp): Int = (height * ASK_TOP - RECORD_GAP).roundToPx()
 
 /** Records 10 dp apart; options 8 dp apart, the first 18 dp under the question; keys 12 dp under the options. */
 private val RECORD_GAP = 10.dp
@@ -675,7 +831,7 @@ private fun TransformingLazyColumnItemScope.ThreadRow(
                     spokenWord = spokenWord,
                 )
             }
-            is Line.Tool -> ToolChip(line, expanded = line.key in ui.expanded, onToggle = { actions.toggle(line.key) })
+            is Line.Tool -> ToolChip(line, expanded = line.key in ui.expanded, onToggle = { actions.toggle(line.key) }, onOpenOnPhone = actions.openOnPhone)
             is Line.Note -> NoteLine(line.text)
         }
     }
@@ -803,6 +959,7 @@ private fun BottomControls(
     onSpeak: (now: Boolean, from: Rect?) -> Unit,
     onRead: () -> Unit,
     modifier: Modifier,
+    pinch: PinchSpot?,
 ) {
     Box(modifier.fillMaxSize()) {
         SpeakBar(
@@ -812,6 +969,7 @@ private fun BottomControls(
             orbOpen = orbOpen,
             chrome = chrome,
             onSpeak = { from -> onSpeak(false, from) },
+            pinch = pinch,
             left = { m ->
                 SideButton("Interrupt and speak", RmngColors.AttnDeep, onClick = { b -> onSpeak(true, b) }, enabled = canSend && !busy, size = SIDE_BUTTON, touch = SIDE_BUTTON, modifier = m) {
                     Icon(Icons.Halt, contentDescription = null, tint = RmngColors.AttnHi, modifier = Modifier.size(20.dp))

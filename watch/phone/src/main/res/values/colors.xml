@@ -1,9 +1,19 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!--
-  The palette tokens the drawables use. They copy RmngColors (ui/Theme.kt), the one palette of
-  the app, because a drawable cannot read Kotlin. PaletteResourcesTest keeps them equal.
+  The palette tokens the drawables and the widget preview layout use. They copy RmngColors
+  (ui/Theme.kt), the one palette of the app, because a resource cannot read Kotlin.
+  PaletteResourcesTest keeps them equal.
 -->
 <resources>
     <color name="rmng_surface">#FF303030</color>
     <color name="rmng_claude">#FFD97757</color>
+    <color name="rmng_surface_low">#FF262626</color>
+    <color name="rmng_track">#FF1A1A1A</color>
+    <color name="rmng_work">#FF3B82F6</color>
+    <color name="rmng_idle">#FF737373</color>
+    <color name="rmng_wait">#FFF59E0B</color>
+    <color name="rmng_off">#FFA855F7</color>
+    <color name="rmng_attn">#FFF43F5E</color>
+    <color name="rmng_attn_hi">#FFFB7185</color>
+    <color name="rmng_attn_tx">#FFFDA4AF</color>
 </resources>

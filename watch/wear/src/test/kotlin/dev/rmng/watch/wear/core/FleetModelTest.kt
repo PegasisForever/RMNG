@@ -5,6 +5,7 @@ import dev.rmng.watch.shared.SessionStatus
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -62,6 +63,16 @@ class FleetModelTest {
         assertEquals(6, g.total)
         assertEquals(listOf("Add retry to the invo…", "pega-we-131"), g.titles)
         assertTrue(g.titles.all { it.length <= GlanceModel.TITLE_CHARS })
+        // The full title, and pega-we-150's one waiting session.
+        assertEquals(AttentionLead("pega-we-150", "Add retry to the invoice webhook", oneWaiting = true), g.lead)
+    }
+
+    @Test fun theLeadIsTheFirstAttentionCloneTheListHas() {
+        assertEquals("pega-we-131", GlanceModel.of(summary.copy(attention = listOf("gone", "pega-we-131"))).lead?.id)
+        // pega-we-131 has no session counts.
+        assertEquals(false, GlanceModel.of(summary.copy(attention = listOf("pega-we-131"))).lead?.oneWaiting)
+        assertNull(GlanceModel.of(summary.copy(attention = emptyList())).lead)
+        assertNull(GlanceModel.EMPTY.lead)
     }
 
     @Test fun glanceOfNothing() {

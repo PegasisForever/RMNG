@@ -1,9 +1,13 @@
 package dev.rmng.watch.wear.ui
 
-import androidx.compose.foundation.gestures.animateScrollBy
+import androidx.compose.animation.core.AnimationState
+import androidx.compose.animation.core.animateTo
+import androidx.compose.animation.core.spring
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.BoxWithConstraintsScope
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
@@ -21,8 +25,9 @@ import androidx.wear.compose.material3.EdgeButton
 import androidx.wear.compose.material3.EdgeButtonSize
 import androidx.wear.compose.material3.Icon
 import androidx.wear.compose.material3.Text
+import androidx.wear.compose.material3.onehandedgesture.OneHandedGestureIndicatorSize
 import dev.rmng.watch.wear.ui.motion.Equalizer
-import dev.rmng.watch.wear.ui.motion.Haptic
+import dev.rmng.watch.wear.io.Haptic
 import dev.rmng.watch.wear.ui.motion.PressHaptic
 import dev.rmng.watch.wear.ui.theme.RmngType
 import kotlin.math.roundToInt
@@ -31,6 +36,8 @@ import kotlin.math.acos
 import kotlin.math.atan2
 import kotlin.math.cos
 import kotlin.math.sin
+import kotlin.math.abs
+import kotlin.coroutines.cancellation.CancellationException
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.text.font.FontWeight
@@ -54,11 +61,22 @@ import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.snapshotFlow
+import dev.rmng.watch.wear.ui.motion.LocalAmbient
 import dev.rmng.watch.wear.ui.motion.LocalMotion
 import dev.rmng.watch.wear.ui.motion.Motion
 import dev.rmng.watch.wear.ui.motion.SwipeAway
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.receiveAsFlow
+import kotlinx.coroutines.isActive
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -113,6 +131,14 @@ class ThreadChrome {
 fun rememberThreadChrome(): ThreadChrome = remember { ThreadChrome() }
 
 /**
+ * A [ThreadChrome] for a screen that opens on a thread it may have shown before: a session the
+ * deck comes back to, or one opened again from its card. The rows in [played] arrived live
+ * before the screen composed, so they show in place, typed out. Only the first value counts.
+ */
+@Composable
+fun rememberThreadChrome(played: Set<String>): ThreadChrome = remember { ThreadChrome().also { it.arrivals.played(played) } }
+
+/**
  * The voice orb's inputs: from [Voice] in the app, from fakes in screenshot tests. [level] is the
  * raw voice level (0 to 1), read only by the orb, which smooths it.
  */
@@ -145,37 +171,45 @@ fun Voice.ui(): VoiceUi = VoiceUi(
 )
 
 /**
- * Scrolls to the end of the list: animated when the end is near (a row or two arrived), a
- * jump when it is far. The item of [keepTop], when it is on screen and too tall to show
- * whole with the end, keeps its top at the top of the list's content instead: its top less
- * [inset] px, the room it leaves over its content.
+ * Where the end of the list is from here: [distance] px to scroll, then a push onto the exact
+ * end when [push]. Without a push, [distance] brings a held row's top to the top instead.
  */
-suspend fun TransformingLazyColumnState.scrollToEnd(animated: Boolean, keepTop: Any? = null, inset: Int = 0) {
+private class EndPlan(val distance: Float, val push: Boolean)
+
+/**
+ * The way to the end of the list, or null when the end is too far to glide to. The item of
+ * [keepTop], when it is on screen and too tall to show whole with the end, keeps its top at the
+ * top of the list's content instead: its top less [inset] px, the room it leaves over its
+ * content.
+ */
+private fun TransformingLazyColumnState.endPlan(keepTop: Any?, inset: Int): EndPlan? {
     val info = layoutInfo
     val n = info.totalItemsCount
-    if (n == 0) return
+    if (n == 0) return EndPlan(0f, push = false)
     val limit = info.viewportSize.height - info.afterContentPadding
-    val last = info.visibleItems.lastOrNull()
+    val last = info.visibleItems.lastOrNull() ?: return null
     val held = keepTop?.let { k -> info.visibleItems.firstOrNull { it.key == k } }
-    if (held != null && last != null && last.index == n - 1) {
+    if (held != null && last.index == n - 1) {
         val toEnd = (last.offset + last.measuredHeight - limit).toFloat()
         val toTop = (held.offset + inset - info.beforeContentPadding).toFloat()
-        if (toTop < toEnd) {
-            if (toTop != 0f) {
-                if (animated) animateScrollBy(toTop, androidx.compose.animation.core.spring(0.85f, 380f)) else scroll { scrollBy(toTop) }
-            }
-            return
-        }
+        if (toTop < toEnd) return EndPlan(toTop, push = false)
     }
-    if (!animated || last == null || last.index < n - 3) {
-        scrollToItem(n - 1)
-        scroll { scrollBy(END_PUSH) }
+    if (last.index < n - 3) return null
+    // The rows past the last visible one are not measured yet: guess, and correct on the way.
+    val missing = (n - 1 - last.index) * GUESS_ROW_PX
+    return EndPlan((last.offset + last.measuredHeight + missing - limit).toFloat().coerceAtLeast(0f), push = true)
+}
+
+/** Jumps to the end of the list in one frame, or to the top of [keepTop] (see [endPlan]). */
+suspend fun TransformingLazyColumnState.jumpToEnd(keepTop: Any? = null, inset: Int = 0) {
+    val n = layoutInfo.totalItemsCount
+    if (n == 0) return
+    val plan = endPlan(keepTop, inset)
+    if (plan != null && !plan.push) {
+        if (plan.distance != 0f) scroll { scrollBy(plan.distance) }
         return
     }
-    // The rows past the last visible one are not measured yet: guess, then settle the rest.
-    val missing = (n - 1 - last.index) * GUESS_ROW_PX
-    val distance = (last.offset + last.measuredHeight + missing - limit).toFloat()
-    if (distance > 0f) animateScrollBy(distance, androidx.compose.animation.core.spring(0.85f, 380f))
+    scrollToItem(n - 1)
     scroll { scrollBy(END_PUSH) }
 }
 
@@ -188,12 +222,34 @@ private const val GUESS_ROW_PX = 60
  * rows that scroll up fade over 4 dp to [top]; rows below [bottom] (from the bottom edge) fade
  * over 8 dp, down to [below] (0 to 1, read at draw time): 0 hides them, 1 shows them, for
  * when the controls there have gone.
+ *
+ * [cut] and [cutShown] (read at draw time) clear a band at an edge for a card over the thread:
+ * rows there fade out by [cutShown] (0 to 1), over 8 dp toward the band. [cut] is the band's
+ * height in px, from the bottom edge when positive and from the top edge when negative.
  */
-fun Modifier.threadFade(top: Dp, bottom: Dp, below: () -> Float = { 0f }): Modifier = graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
+fun Modifier.threadFade(
+    top: Dp,
+    bottom: Dp,
+    below: () -> Float = { 0f },
+    cut: () -> Float = { 0f },
+    cutShown: () -> Float = { 1f },
+): Modifier = graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
     .drawWithContent {
         drawContent()
         val h = size.height
         if (h <= 0f) return@drawWithContent
+        val c = cut()
+        if (c != 0f) {
+            val edge = (if (c > 0f) (h - c) / h else -c / h).coerceIn(0f, 1f)
+            val fade = BOTTOM_FADE.toPx() / h
+            val clear = RmngColors.Bg.copy(alpha = 1f - cutShown().coerceIn(0f, 1f))
+            val brush = if (c > 0f) {
+                Brush.verticalGradient(0f to RmngColors.Bg, (edge - fade).coerceIn(0f, 1f) to RmngColors.Bg, edge to clear, 1f to clear)
+            } else {
+                Brush.verticalGradient(0f to clear, edge to clear, (edge + fade).coerceIn(0f, 1f) to RmngColors.Bg, 1f to RmngColors.Bg)
+            }
+            drawRect(brush, blendMode = BlendMode.DstIn)
+        }
         val t0 = top.toPx() / h
         val t1 = (top.toPx() + TOP_FADE.toPx()) / h
         val b1 = (h - bottom.toPx() + BOTTOM_FADE.toPx()) / h
@@ -285,7 +341,9 @@ class SpeakGeometry(val pill: Rect, val left: Offset, val right: Offset, val sid
 /**
  * Speak as the green edge button (`--mine`: the operator's own message), always one tap away,
  * with a side button on each shoulder (Session.dc.html). [shown] (0 to 1, read at draw time)
- * lowers the bar out of the way. The button hides while the orb it grew into is open.
+ * lowers the bar out of the way. The button hides while the orb it grew into is open. In
+ * ambient the bar is lowered away, and it rises back as the screen wakes. While [pinch] is
+ * set, a double pinch presses it, and its hint stands in for the mic and the label.
  */
 @Composable
 fun BoxScope.SpeakBar(
@@ -298,19 +356,22 @@ fun BoxScope.SpeakBar(
     left: (@Composable (Modifier) -> Unit)?,
     right: (@Composable (Modifier) -> Unit)?,
     label: String = "Speak",
+    pinch: PinchSpot? = null,
 ) {
     val density = LocalDensity.current
     val w = with(density) { screen.maxWidth.toPx() }
     val h = with(density) { screen.maxHeight.toPx() }
     val geometry = remember(w, h, density) { SpeakGeometry.of(w, h, density) }
     if (!orbOpen) chrome.orbSent = false
+    val ambient = LocalAmbient.current
+    val present = { shown() * (1f - ambient.dim) }
     val lift = Modifier.graphicsLayer {
-        val b = shown()
+        val b = present()
         translationY = (1f - b) * 24.dp.toPx()
         alpha = b
     }
     // [shown] changes every frame while the bar moves: composition reads only whether it is up.
-    val currentShown by rememberUpdatedState(shown)
+    val currentShown by rememberUpdatedState(present)
     val up by remember { derivedStateOf { currentShown() > 0.01f } }
     if (!up) return
     val press = remember { MutableInteractionSource() }
@@ -323,51 +384,66 @@ fun BoxScope.SpeakBar(
             measurer.measure(label, SpeakLabel, maxLines = 1).size.width + 32.dp.toPx() <= room
         }
     }
-    EdgeButton(
-        onClick = { onSpeak(chrome.speakBounds) },
-        modifier = Modifier
-            .align(Alignment.BottomCenter)
-            .onGloballyPositioned {
-                // The button's box spans the screen. Its pill is the part the shape draws.
-                val root = it.boundsInRoot()
-                val dx = root.left - it.boundsInParent().left
-                val dy = root.top - it.boundsInParent().top
-                chrome.speakBounds = geometry.pill.translate(dx, dy)
-            }
-            .then(lift)
-            .graphicsLayer {
-                // Hidden while the orb it grew into is up. After a send the orb is gone, so it
-                // comes back as the orb's screen clears; after Cancel the orb shrinks back into it.
-                alpha = when {
-                    !orbOpen -> 1f
-                    chrome.orbSent -> 1f - chrome.orb.open.value.coerceIn(0f, 1f)
-                    else -> 0f
+    PinchHaptics {
+        EdgeButton(
+            onClick = { onSpeak(chrome.speakBounds) },
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .onGloballyPositioned {
+                    // The button's box spans the screen. Its pill is the part the shape draws.
+                    val root = it.boundsInRoot()
+                    val dx = root.left - it.boundsInParent().left
+                    val dy = root.top - it.boundsInParent().top
+                    chrome.speakBounds = geometry.pill.translate(dx, dy)
                 }
-            },
-        buttonSize = EdgeButtonSize.ExtraSmall,
-        enabled = enabled,
-        interactionSource = press,
-        colors = ButtonDefaults.buttonColors(
-            containerColor = RmngColors.Mine,
-            contentColor = RmngColors.OnMine,
-            iconColor = RmngColors.OnMine,
-            // Disabled is neutral: OnSurface at 38% on Surface still reads as "Speak" (3:1).
-            disabledContainerColor = RmngColors.Surface,
-            disabledContentColor = RmngColors.OnSurface.copy(alpha = 0.38f),
-            disabledIconColor = RmngColors.OnSurface.copy(alpha = 0.38f),
-        ),
-    ) {
-        // The mic goes where the pill is too narrow for both: the label never shrinks.
-        if (withMic) {
-            Icon(Icons.MicLine, contentDescription = null, modifier = Modifier.size(24.dp))
-            Spacer(Modifier.width(8.dp))
+                .then(lift)
+                .graphicsLayer {
+                    // Hidden while the orb it grew into is up. After a send the orb is gone, so it
+                    // comes back as the orb's screen clears. After Cancel the orb shrinks back into it.
+                    alpha = when {
+                        !orbOpen -> 1f
+                        chrome.orbSent -> 1f - chrome.orb.open.value.coerceIn(0f, 1f)
+                        else -> 0f
+                    }
+                }
+                .pinch(pinch, label.lowercase(), press) { onSpeak(chrome.speakBounds) },
+            buttonSize = EdgeButtonSize.ExtraSmall,
+            enabled = enabled,
+            interactionSource = press,
+            colors = ButtonDefaults.buttonColors(
+                containerColor = RmngColors.Mine,
+                contentColor = RmngColors.OnMine,
+                iconColor = RmngColors.OnMine,
+                // Disabled is neutral: OnSurface at 38% on Surface still reads as "Speak" (3:1).
+                disabledContainerColor = RmngColors.Surface,
+                disabledContentColor = RmngColors.OnSurface.copy(alpha = 0.38f),
+                disabledIconColor = RmngColors.OnSurface.copy(alpha = 0.38f),
+            ),
+        ) {
+            if (pinch != null) {
+                // The pill is under 48 dp tall: the small hint.
+                PinchHint(pinch, size = OneHandedGestureIndicatorSize.Small) {
+                    Row(verticalAlignment = Alignment.CenterVertically) { SpeakContent(label, withMic) }
+                }
+            } else {
+                SpeakContent(label, withMic)
+            }
         }
-        // Centered on the mic, as Session.dc.html sets the label in a 24 dp line.
-        Text(label, style = SpeakLabel, maxLines = 1, modifier = Modifier.align(Alignment.CenterVertically))
     }
     val half = geometry.side / 2f
     left?.invoke(Modifier.offset { IntOffset((geometry.left.x - half).roundToInt(), (geometry.left.y - half).roundToInt()) }.then(lift))
     right?.invoke(Modifier.offset { IntOffset((geometry.right.x - half).roundToInt(), (geometry.right.y - half).roundToInt()) }.then(lift))
+}
+
+/** The mic and the label. The mic goes where the pill is too narrow for both: the label never shrinks. */
+@Composable
+private fun RowScope.SpeakContent(label: String, withMic: Boolean) {
+    if (withMic) {
+        Icon(Icons.MicLine, contentDescription = null, modifier = Modifier.size(24.dp))
+        Spacer(Modifier.width(8.dp))
+    }
+    // Centered on the mic, as Session.dc.html sets the label in a 24 dp line.
+    Text(label, style = SpeakLabel, maxLines = 1, modifier = Modifier.align(Alignment.CenterVertically))
 }
 
 /** Speak's label: `t-label-m` at 650. */
@@ -395,65 +471,264 @@ fun ReadAloudButton(speaking: Boolean, onRead: () -> Unit, modifier: Modifier) {
 /**
  * Keeps a live thread at its newest row (DESIGN.md, live transcript): new rows scroll into
  * view unless the operator scrolled up to read, and then [unseen] counts them for the
- * "N new" pill. The app's own scrolls do not count as the operator's.
+ * "N new" pill.
+ *
+ * The operator's input decides, never the scroll state. [input] sees each scroll the operator
+ * makes: the crown's spring frames and touch drags reach it as UserInput, and the app's own
+ * scrolls never do. One that moves the list a few dp toward the top clears [stick]. A new row is
+ * followed only once the list is [quiet], so a follow never cancels a turn or a fling in
+ * flight, and the operator's next turn or touch cancels a follow. One spring carries the
+ * follow across a burst of rows, keeping its speed from row to row. While [hold] is set (a
+ * question at the top of the screen), new rows leave the list where it is.
  */
 @Stable
-class ThreadFollow internal constructor(val state: TransformingLazyColumnState, private val reduced: Boolean) {
+class ThreadFollow internal constructor(
+    val state: TransformingLazyColumnState,
+    reduced: Boolean,
+    private val slop: Float,
+) {
+    /** Reduced motion, or ambient: a follow jumps instead of gliding. */
+    internal var reduced = reduced
     var stick by mutableStateOf(true)
         private set
     var unseen by mutableIntStateOf(0)
         private set
     internal var first by mutableStateOf(true)
-    private var auto = false
 
-    /** The key of a row the end of the list never scrolls past the top of, and its inset (see [scrollToEnd]). */
-    internal var keepTop: Any? = null
-    internal var keepTopInset: Int = 0
-    private val seen = HashSet<String>()
+    /** The crown and touch on the list: wire it with [crownInput] on the list's modifier. */
+    val crown = CrownInput()
 
-    internal suspend fun watch() {
-        snapshotFlow { state.isScrollInProgress to state.canScrollForward }.collect { (scrolling, more) ->
-            if (!more) {
-                stick = true
-                unseen = 0
-            } else if (scrolling && !auto) {
-                stick = false
+    /**
+     * The operator's scrolls of the list: wire it with nestedScroll on the list's modifier,
+     * after [crownInput]. Post scroll sees what the list really moved.
+     */
+    val input: NestedScrollConnection = object : NestedScrollConnection {
+        override fun onPostScroll(consumed: Offset, available: Offset, source: NestedScrollSource): Offset {
+            if (source == NestedScrollSource.UserInput || source == NestedScrollSource.SideEffect) {
+                nudged = true
+                nudges.trySend(Unit)
             }
+            if (source == NestedScrollSource.UserInput) {
+                drift = (drift + consumed.y).coerceAtLeast(0f)
+                if (drift > slop) stick = false
+            }
+            return Offset.Zero
         }
     }
 
-    internal suspend fun arrived(keys: List<String>) {
+    /**
+     * True when the operator leaves the list alone: the crown rests (its fling included), no
+     * finger is down, no scroll of theirs moved it in the last [QUIET_MS], and no scroll but
+     * the app's own is in progress.
+     */
+    val quiet: Boolean
+        get() = !crown.turning && !crown.pressed && !nudged && (owned || !state.isScrollInProgress)
+
+    /** The key of a row the end of the list never scrolls past the top of, and its inset (see [endPlan]). */
+    internal var keepTop: Any? = null
+    internal var keepTopInset: Int = 0
+
+    /**
+     * True while something else owns the list's place, such as a question at the top: new rows
+     * do not move it.
+     */
+    internal var hold = false
+    private val seen = HashSet<String>()
+
+    /** Completes once the first rows opened at the end of the thread. */
+    private val opened = CompletableDeferred<Unit>()
+
+    private var ownDepth by mutableIntStateOf(0)
+    private val owned: Boolean get() = ownDepth > 0
+    private var nudged by mutableStateOf(false)
+    private val nudges = Channel<Unit>(Channel.CONFLATED)
+
+    /** How far the operator moved the list toward the top since it was last at its end, in px. */
+    private var drift = 0f
+
+    /** Rows that arrived while a follow waited for quiet. */
+    private var pending = 0
+
+    /** The follow's spring, in px scrolled since it started from rest, and how far the list went. */
+    private var glide = AnimationState(0f)
+    private var moved = 0f
+
+    /** True while the follow's spring is in flight: a new row that cuts it short carries its speed on. */
+    private var carry = false
+
+    /**
+     * Follows [change], whatever moves the end of the list, for as long as the list is
+     * composed. [keys] are the rows' keys at each change. [onSettled] runs after each change is
+     * handled, unless a newer change cut it short.
+     */
+    internal suspend fun run(change: () -> Any?, keys: () -> List<String>, onSettled: () -> Unit): Unit = coroutineScope {
+        launch { crown.run { state.isScrollInProgress && !owned } }
+        launch {
+            nudges.receiveAsFlow().collectLatest {
+                delay(QUIET_MS)
+                nudged = false
+            }
+        }
+        launch {
+            snapshotFlow { state.canScrollForward }.collect { more ->
+                if (!more) {
+                    stick = true
+                    unseen = 0
+                    drift = 0f
+                }
+            }
+        }
+        snapshotFlow(change).collectLatest {
+            arrived(keys())
+            onSettled()
+        }
+    }
+
+    private suspend fun arrived(keys: List<String>) {
         if (keys.isEmpty()) return
         val added = keys.count { it !in seen }
         keys.toCollection(seen)
-        when {
-            first -> {
-                first = false
+        if (first) {
+            first = false
+            try {
                 // The list may not have laid out yet: the end is known after its first layout.
                 snapshotFlow { state.layoutInfo.totalItemsCount }.first { it > 0 }
-                ownScroll { state.scrollToEnd(animated = false) }
+                yielding { own { state.jumpToEnd() } }
+            } finally {
+                opened.complete(Unit)
             }
-            stick -> ownScroll { state.scrollToEnd(animated = !reduced, keepTop, keepTopInset) }
-            else -> unseen += added
+            return
+        }
+        if (hold) {
+            pending = 0
+            return
+        }
+        if (!stick) {
+            unseen += added
+            return
+        }
+        pending += added
+        val carried = carry && quiet
+        carry = false
+        if (!quiet) snapshotFlow { quiet || !stick }.first { it }
+        val rows = pending
+        pending = 0
+        when {
+            hold -> Unit
+            stick -> follow(carried)
+            else -> unseen += rows
         }
     }
 
     /** Goes to the newest row and follows again: after a send, or a tap on the pill. */
     suspend fun toEnd() {
         stick = true
-        ownScroll { state.scrollToEnd(animated = !reduced, keepTop, keepTopInset) }
+        carry = false
+        follow(carried = false)
     }
 
-    /** Runs [block], a scroll of the app's own: it does not count as the operator scrolling away. */
-    suspend fun own(block: suspend () -> Unit) = ownScroll(block)
+    /**
+     * Returns once the first rows opened at the end of the thread, so a scroll of the app's own
+     * that starts after it is not undone by that jump.
+     */
+    suspend fun awaitOpen() = opened.await()
 
-    private suspend fun ownScroll(block: suspend () -> Unit) {
-        auto = true
+    /** Returns once the list is [quiet]. */
+    suspend fun awaitQuiet() {
+        if (!quiet) snapshotFlow { quiet }.first { it }
+    }
+
+    /** Runs [block], a scroll of the app's own: it does not count as the operator scrolling. */
+    suspend fun <R> own(block: suspend () -> R): R {
+        ownDepth++
+        try {
+            return block()
+        } finally {
+            ownDepth--
+        }
+    }
+
+    /**
+     * Glides to the end of the list on one spring, correcting the end as rows lay out. With
+     * [carried], the spring goes on from where the follow a new row cut short left it, at its
+     * speed: the rotary handler's own pattern (compose-foundation 1.7.2,
+     * RotaryScrollable.kt:958-968). It pushes onto the exact end only when the plan it went by
+     * last ends there, not at the top of a row too tall to show whole ([keepTop]). A far end,
+     * and reduced motion, jump in one frame.
+     */
+    private suspend fun follow(carried: Boolean) = yielding {
+        own {
+            val plan = state.endPlan(keepTop, keepTopInset)
+            if (reduced || plan == null) {
+                state.jumpToEnd(keepTop, keepTopInset)
+                return@own
+            }
+            state.scroll {
+                if (!carried) {
+                    glide = AnimationState(0f)
+                    moved = 0f
+                }
+                var target = moved + plan.distance
+                // Whether the plan the glide went by last ends on the exact end, or on a held row's top.
+                var push = plan.push
+                var sequential = carried
+                var legs = 0
+                while (true) {
+                    val forward = target >= moved
+                    var next: Float? = null
+                    val retargets = ++legs < MAX_LEGS
+                    glide.animateTo(target, FOLLOW_SPRING, sequentialAnimation = sequential) {
+                        // The list only ever moves toward the target: a spring that overshoots, or
+                        // carries speed the other way, holds it still instead of swinging it back.
+                        val to = if (forward) maxOf(moved, minOf(value, target)) else minOf(moved, maxOf(value, target))
+                        moved += scrollBy(to - moved)
+                        carry = true
+                        val now = state.endPlan(keepTop, keepTopInset)
+                        if (retargets && now != null && abs(moved + now.distance - target) > RETARGET_PX) {
+                            next = moved + now.distance
+                            push = now.push
+                            cancelAnimation()
+                        }
+                    }
+                    sequential = true
+                    val cut = next
+                    if (cut != null) {
+                        target = cut
+                        continue
+                    }
+                    val after = state.endPlan(keepTop, keepTopInset) ?: break
+                    push = after.push
+                    if (!retargets || abs(after.distance) <= RETARGET_PX) break
+                    target = moved + after.distance
+                }
+                carry = false
+                if (push) scrollBy(END_PUSH)
+            }
+        }
+    }
+
+    /**
+     * Runs [block], which scrolls: when the operator's own scroll takes the list from it, it
+     * ends there. The scroll mutex cancels the block's scroll and not the caller.
+     */
+    private suspend fun yielding(block: suspend () -> Unit) {
         try {
             block()
-        } finally {
-            auto = false
+        } catch (e: CancellationException) {
+            if (!currentCoroutineContext().isActive) throw e
+            carry = false
         }
+    }
+
+    private companion object {
+        /** The follow's spring: [Motion]'s settle. */
+        val FOLLOW_SPRING = spring<Float>(Motion.SETTLE_DAMPING, Motion.SETTLE_STIFFNESS)
+
+        /** A measured end this far from the spring's target turns the spring toward it. */
+        const val RETARGET_PX = 1f
+
+        /** Legs of the spring per follow at most. The last one keeps its target. */
+        const val MAX_LEGS = 6
     }
 }
 
@@ -461,7 +736,8 @@ class ThreadFollow internal constructor(val state: TransformingLazyColumnState, 
  * A [ThreadFollow] for a list of [itemCount] items whose rows have [keys]. [change] is
  * whatever moves the end of the list (the last key, an extra row): the list follows it.
  * [keepTop] is a row whose top stays in view when it is too tall to show whole at the end,
- * less the [keepTopInset] of empty room over its content.
+ * less the [keepTopInset] of empty room over its content. While [hold], new rows leave the list
+ * where it is: a question scrolled to the top of the screen stays there.
  */
 @Composable
 fun rememberThreadFollow(
@@ -471,21 +747,31 @@ fun rememberThreadFollow(
     change: Any?,
     keepTop: Any? = null,
     keepTopInset: Dp = 0.dp,
+    hold: Boolean = false,
     onSettled: () -> Unit = {},
 ): ThreadFollow {
     val motion = LocalMotion.current
-    val follow = remember(state) { ThreadFollow(state, motion.reduced) }
+    val density = LocalDensity.current
+    val follow = remember(state) { ThreadFollow(state, motion.reduced, with(density) { STICK_SLOP.toPx() }) }
+    follow.reduced = motion.reduced
     follow.keepTop = keepTop
-    follow.keepTopInset = with(LocalDensity.current) { keepTopInset.roundToPx() }
-    LaunchedEffect(follow) { follow.watch() }
+    follow.keepTopInset = with(density) { keepTopInset.roundToPx() }
+    follow.hold = hold
+    val latestKeys = rememberUpdatedState(keys)
+    val latestChange = rememberUpdatedState(change)
+    val latestSettled = rememberUpdatedState(onSettled)
+    LaunchedEffect(follow) { follow.run({ latestChange.value }, { latestKeys.value }, { latestSettled.value() }) }
     // The first rows open at the end of the thread, laid out there on their first frame.
     if (follow.first && keys.isNotEmpty()) SideEffect { state.requestScrollToItem(itemCount - 1) }
-    LaunchedEffect(change) {
-        follow.arrived(keys)
-        onSettled()
-    }
     return follow
 }
+
+/**
+ * How far the operator must move a thread toward its top before it stops following. A high-res
+ * crown can send a small opposite delta as a turn stops (compose-foundation 1.7.2,
+ * RotaryScrollable.kt:1352-1356): that does not count.
+ */
+private val STICK_SLOP = 6.dp
 
 /**
  * "N new" over the bottom controls while the operator reads further up. [bottom] is where the
@@ -507,10 +793,11 @@ fun BoxScope.UnseenPill(follow: ThreadFollow, bottom: Dp) {
 
 /**
  * The voice orb over a thread screen, when [voice] has it open. What it hears goes to [onHeard]
- * with the orb's bounds, for the bubble's flight.
+ * with the orb's bounds, for the bubble's flight. [pinch]: a double pinch may send what it
+ * heard ([VoiceOverlay]).
  */
 @Composable
-fun ThreadOrb(voice: VoiceUi, title: String, chrome: ThreadChrome, onHeard: (text: String, now: Boolean, orb: Rect) -> Unit) {
+fun ThreadOrb(voice: VoiceUi, title: String, chrome: ThreadChrome, pinch: Boolean = true, onHeard: (text: String, now: Boolean, orb: Rect) -> Unit) {
     val request = voice.request
     if (request == null) {
         // However the orb closed, the screen under it is whole again. Cancel and a heard result
@@ -544,6 +831,7 @@ fun ThreadOrb(voice: VoiceUi, title: String, chrome: ThreadChrome, onHeard: (tex
                     onHeard(text, request.now, orb)
                 },
                 onClosed = voice.closed,
+                pinch = pinch,
             )
         }
     }

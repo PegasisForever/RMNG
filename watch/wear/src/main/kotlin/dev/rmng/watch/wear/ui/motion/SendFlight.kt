@@ -65,6 +65,9 @@ class FlightDeck {
     /** True while the bubble of [key] is still in the air: its place in the list stays empty. */
     fun flying(key: String): Boolean = flights.any { it.key == key }
 
+    /** True while any bubble is in the air. */
+    val inFlight: Boolean get() = flights.isNotEmpty()
+
     /** Sends the bubble of [key] with [text] from [start] to its place in the list. */
     fun launch(key: String, text: String, start: FlightStart) {
         if (flights.none { it.key == key }) flights += Flight(key, text, start)

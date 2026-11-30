@@ -1,13 +1,17 @@
 package dev.rmng.watch.wear.core
 
+import dev.rmng.watch.shared.AgentSession
 import dev.rmng.watch.shared.ChatMessage
 import dev.rmng.watch.shared.ChatRole
 import dev.rmng.watch.shared.ChatSnapshot
+import dev.rmng.watch.shared.Rec
 import dev.rmng.watch.shared.RecKind
 import dev.rmng.watch.shared.SendVia
+import dev.rmng.watch.shared.SessionDetail
 import dev.rmng.watch.shared.SessionEvent
 import dev.rmng.watch.shared.SessionStatus
 import dev.rmng.watch.shared.SessionView
+import java.util.concurrent.atomic.AtomicInteger
 
 /** The state of one live event stream. */
 enum class Link { CONNECTING, LIVE, RETRYING, ENDED }
@@ -30,8 +34,10 @@ data class SessionUi(
      * Rows from a snapshot (the first one, or one after a reconnect) are backfill and never do.
      */
     val fresh: Set<String> = emptySet(),
+    /** [lines] of the newest records, shared by every copy of this state. */
+    val memo: TranscriptMemo = TranscriptMemo(),
 ) {
-    val lines: List<Line> by lazy { Transcript.lines(view.records, busy = view.session?.status == SessionStatus.BUSY) }
+    val lines: List<Line> get() = memo.get(view.records, busy = view.session?.status == SessionStatus.BUSY)
 
     /** The transcript with the operator's sends laid in: what the screen draws. */
     val rows: List<Line> by lazy {
@@ -44,6 +50,8 @@ data class SessionUi(
     }
 
     fun onEvent(e: SessionEvent): SessionUi {
+        // On a live stream a ping changes nothing. Otherwise it marks the stream live, as any event does.
+        if (e == SessionEvent.Ping && link == Link.LIVE && error == null) return this
         val next = when (e) {
             SessionEvent.Gone -> copy(view = view.apply(e), link = Link.ENDED, error = "The session ended")
             else -> copy(view = view.apply(e), link = Link.LIVE, error = null)
@@ -59,6 +67,13 @@ data class SessionUi(
             outbox = next.outbox.reconcile(next.lines.map { it.threadRow() }),
         )
     }
+
+    /**
+     * [detail] fetched ahead of the stream, for a screen with no records yet. Only the stream
+     * makes the link live, and its own snapshot replaces these records when it opens.
+     */
+    fun prefetched(detail: SessionDetail): SessionUi =
+        if (view.records.isNotEmpty()) this else copy(view = view.apply(SessionEvent.Snapshot(detail)))
 
     /** The stream failed and will reconnect. A 404 ends it: the session is gone. */
     fun onFailure(status: Int?, message: String): SessionUi =
@@ -85,6 +100,13 @@ data class SessionUi(
         const val MAX_FRESH = 120
 
         /**
+         * A screen opened from the sessions list: [seed] is the list's card of the session, so
+         * the title and state show before the stream connects.
+         */
+        fun seeded(seed: AgentSession?): SessionUi =
+            if (seed == null) SessionUi() else SessionUi(view = SessionView.EMPTY.apply(SessionEvent.Session(seed)))
+
+        /**
          * The text to read aloud for a live event: new main-thread assistant text. Snapshots are
          * backfill, so they are never read.
          */
@@ -93,6 +115,36 @@ data class SessionUi(
             return rec.x.takeIf { rec.k == RecKind.ASSISTANT && !rec.sc && it.isNotBlank() }
         }
     }
+}
+
+/**
+ * Holds the transcript of the last records list it was asked for, so the copies of one
+ * [SessionUi] build their [SessionUi.lines] once per records list and busy flag. The reducer
+ * runs off the main thread while composition reads, so the cache is one immutable entry behind
+ * a volatile field. Two threads may build the same entry, but neither waits for the other.
+ *
+ * Every memo equals every other, so it never changes how two [SessionUi] compare.
+ */
+class TranscriptMemo {
+    private class Entry(val records: List<Rec>, val busy: Boolean, val lines: List<Line>)
+
+    @Volatile private var last: Entry? = null
+    private val count = AtomicInteger()
+
+    /** How many times this memo built the transcript. */
+    internal val builds: Int get() = count.get()
+
+    fun get(records: List<Rec>, busy: Boolean): List<Line> {
+        last?.let { if (it.records === records && it.busy == busy) return it.lines }
+        val lines = Transcript.lines(records, busy)
+        last = Entry(records, busy, lines)
+        count.incrementAndGet()
+        return lines
+    }
+
+    override fun equals(other: Any?): Boolean = other is TranscriptMemo
+    override fun hashCode(): Int = 0
+    override fun toString(): String = "TranscriptMemo"
 }
 
 private fun Line.threadRow(): ThreadRow =

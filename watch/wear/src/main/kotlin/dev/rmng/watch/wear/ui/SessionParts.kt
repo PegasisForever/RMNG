@@ -64,12 +64,16 @@ import dev.rmng.watch.wear.core.Format
 import dev.rmng.watch.wear.core.Line
 import dev.rmng.watch.wear.core.ToolState
 import dev.rmng.watch.wear.ui.motion.GlyphState
-import dev.rmng.watch.wear.ui.motion.Haptic
+import dev.rmng.watch.wear.ui.motion.LocalAmbient
+import dev.rmng.watch.wear.ui.motion.ambientFill
+import dev.rmng.watch.wear.ui.motion.hiddenInAmbient
+import dev.rmng.watch.wear.io.Haptic
 import dev.rmng.watch.wear.ui.motion.LocalMotion
 import dev.rmng.watch.wear.ui.motion.Motion
 import dev.rmng.watch.wear.ui.motion.PressHaptic
 import dev.rmng.watch.wear.ui.motion.RevealText
 import dev.rmng.watch.wear.ui.motion.StatusGlyph
+import dev.rmng.watch.wear.ui.theme.AmbientInk
 import dev.rmng.watch.wear.ui.theme.RmngColors
 import dev.rmng.watch.wear.ui.theme.RmngType
 import dev.rmng.watch.wear.ui.theme.lineBox
@@ -101,10 +105,11 @@ fun chipText(name: String, text: String): String {
 /**
  * A tool call as one line (Session.dc.html): its 14 dp glyph (a spinning arc while it runs, a
  * check or cross once the result arrives) and, 8 dp on, its command in Google Sans Code: blue
- * while it runs, grey once done. A tap shows the result.
+ * while it runs, grey once done. A tap shows the result, its first [RESULT_SHOWN] characters.
+ * A longer one ends with Open on phone when [onOpenOnPhone] is set.
  */
 @Composable
-fun ToolChip(line: Line.Tool, expanded: Boolean, onToggle: () -> Unit, modifier: Modifier = Modifier) {
+fun ToolChip(line: Line.Tool, expanded: Boolean, onToggle: () -> Unit, modifier: Modifier = Modifier, onOpenOnPhone: (() -> Unit)? = null) {
     val motion = LocalMotion.current
     val state = when (line.state) {
         ToolState.RUNNING -> GlyphState.RUNNING
@@ -139,14 +144,20 @@ fun ToolChip(line: Line.Tool, expanded: Boolean, onToggle: () -> Unit, modifier:
         }
         if (expanded && line.result != null) {
             Text(
-                Format.clip(line.result, 900),
+                Format.clip(line.result, RESULT_SHOWN),
                 style = RmngType.Code,
                 color = if (line.state == ToolState.FAILED) RmngColors.AttnTx else RmngColors.OnSurfaceVar,
                 modifier = Modifier.padding(start = 22.dp, top = 2.dp),
             )
+            if (onOpenOnPhone != null && line.result.length > RESULT_SHOWN) {
+                OpenOnPhonePill(onOpenOnPhone)
+            }
         }
     }
 }
+
+/** The most of a tool result the watch shows. */
+const val RESULT_SHOWN = 900
 
 /**
  * Assistant text: typed out when new ([reveal]), lit word by word when read aloud
@@ -188,7 +199,7 @@ fun OtherPrompt(line: Line.Prompt, modifier: Modifier = Modifier) {
             modifier = Modifier
                 .fillMaxWidth(BUBBLE_SHARE)
                 .wrapContentWidth(Alignment.End)
-                .background(RmngColors.SurfaceLow, BubbleCorners)
+                .ambientFill(RmngColors.SurfaceLow, BubbleCorners)
                 .padding(horizontal = 16.dp, vertical = 10.dp),
         )
     }
@@ -265,7 +276,7 @@ fun AskCard(ask: Ask, modifier: Modifier = Modifier) {
                 maxLines = 3,
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier
-                    .background(RmngColors.WaitDeep, RoundedCornerShape(12.dp))
+                    .ambientFill(RmngColors.WaitDeep, RoundedCornerShape(12.dp))
                     .padding(horizontal = 10.dp, vertical = 6.dp),
             )
         }
@@ -279,7 +290,7 @@ fun AskCard(ask: Ask, modifier: Modifier = Modifier) {
 @Composable
 fun AskOption(number: Int, text: String, modifier: Modifier = Modifier) {
     Row(modifier.fillMaxWidth().padding(horizontal = 9.dp), verticalAlignment = Alignment.Top) {
-        Box(Modifier.size(26.dp).background(RmngColors.WaitDeep, CircleShape), contentAlignment = Alignment.Center) {
+        Box(Modifier.size(26.dp).ambientFill(RmngColors.WaitDeep, CircleShape), contentAlignment = Alignment.Center) {
             Text("$number", style = RmngType.TitleS, color = RmngColors.WaitTx, modifier = Modifier.lineBox(RmngType.TitleS))
         }
         Spacer(Modifier.width(12.dp))
@@ -342,7 +353,7 @@ private fun Chip(text: String?, enabled: Boolean, icon: ImageVector? = null, des
                     scaleY = sink
                     alpha = if (enabled) 1f else 0.4f
                 }
-                .background(RmngColors.Surface, RoundedCornerShape(50))
+                .ambientFill(RmngColors.Surface, RoundedCornerShape(50))
                 .padding(horizontal = if (text != null) 12.dp else 9.dp, vertical = 6.dp),
             contentAlignment = Alignment.Center,
         ) {
@@ -394,7 +405,7 @@ fun SideButton(
                     scaleY = sink
                     alpha = if (enabled) 1f else 0.4f
                 }
-                .background(color, CircleShape),
+                .ambientFill(color, CircleShape),
             contentAlignment = Alignment.Center,
         ) { content() }
     }
@@ -463,7 +474,7 @@ private fun NumberKey(key: String, i: Int, keySize: Dp, gap: Dp, enabled: Boolea
     PressHaptic(press, Haptic.CLICK, enabled)
     val pressed by press.collectIsPressedAsState()
     val container = if (i == 0) RmngColors.WaitFill else RmngColors.WaitDeep
-    val ink = if (i == 0) RmngColors.WaitDeep else RmngColors.WaitTx
+    val ink = (if (i == 0) RmngColors.WaitDeep else RmngColors.WaitTx).let { if (LocalAmbient.current.active) AmbientInk.on(container, it) else it }
     Box(
         Modifier
             .size(width = keySize + gap, height = keySize.coerceAtLeast(MIN_TOUCH))
@@ -481,7 +492,7 @@ private fun NumberKey(key: String, i: Int, keySize: Dp, gap: Dp, enabled: Boolea
                     scaleY = s
                     alpha = p.coerceIn(0f, 1f)
                 }
-                .background(container, CircleShape),
+                .ambientFill(container, CircleShape),
             contentAlignment = Alignment.Center,
         ) {
             Text(key, style = RmngType.NumXs, color = ink, modifier = Modifier.lineBox(RmngType.NumXs))
@@ -501,7 +512,7 @@ private val KEY_RISE = 60.dp
 /**
  * Esc, the edge button of a waiting session (ExtraSmall, `--surface`): it leaves the dialog (a
  * refusal on a permission prompt). The screen's scaffold grows it from the bottom edge as the
- * list reaches its end, under the number keys.
+ * list reaches its end, under the number keys. It hides in ambient, at the bezel.
  */
 @Composable
 fun BoxScope.EscEdgeButton(enabled: Boolean, onEsc: () -> Unit) {
@@ -509,7 +520,7 @@ fun BoxScope.EscEdgeButton(enabled: Boolean, onEsc: () -> Unit) {
     PressHaptic(press, Haptic.CLICK, enabled)
     EdgeButton(
         onClick = onEsc,
-        modifier = Modifier.semantics { contentDescription = "Press Esc" },
+        modifier = Modifier.semantics { contentDescription = "Press Esc" }.hiddenInAmbient(LocalAmbient.current),
         buttonSize = EdgeButtonSize.ExtraSmall,
         enabled = enabled,
         interactionSource = press,
@@ -521,7 +532,8 @@ fun BoxScope.EscEdgeButton(enabled: Boolean, onEsc: () -> Unit) {
 
 /**
  * "N new" over the bottom controls, while the operator reads further up and records keep
- * arriving. It rises in and pulses once (a ring leaves it); a tap goes to the newest row.
+ * arriving. It rises in and pulses once (a ring leaves it). A tap goes to the newest row. In
+ * ambient it is an outline with a black inside, so the rows under it do not show through.
  */
 @Composable
 fun NewPill(count: Int, onClick: () -> Unit, modifier: Modifier = Modifier) {
@@ -532,6 +544,7 @@ fun NewPill(count: Int, onClick: () -> Unit, modifier: Modifier = Modifier) {
     }
     val press = remember { MutableInteractionSource() }
     PressHaptic(press, Haptic.CLICK)
+    val ink = if (LocalAmbient.current.active) AmbientInk.on(RmngColors.WorkTx, RmngColors.Bg) else RmngColors.Bg
     // The drawn pill is about 22 dp tall: the touch area around it is [MIN_TOUCH].
     Box(
         modifier
@@ -559,13 +572,13 @@ fun NewPill(count: Int, onClick: () -> Unit, modifier: Modifier = Modifier) {
                     scaleX = s
                     scaleY = s
                 }
-                .background(RmngColors.WorkTx, RoundedCornerShape(50))
+                .ambientFill(RmngColors.WorkTx, RoundedCornerShape(50), opaque = true)
                 .padding(horizontal = 12.dp, vertical = 5.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Icon(Icons.Down, contentDescription = null, tint = RmngColors.Bg, modifier = Modifier.size(14.dp))
+            Icon(Icons.Down, contentDescription = null, tint = ink, modifier = Modifier.size(14.dp))
             Spacer(Modifier.width(4.dp))
-            Text("$count new", style = RmngType.LabelS.copy(fontWeight = FontWeight(650)), color = RmngColors.Bg)
+            Text("$count new", style = RmngType.LabelS.copy(fontWeight = FontWeight(650)), color = ink)
         }
     }
 }

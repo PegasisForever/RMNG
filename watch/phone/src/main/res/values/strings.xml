@@ -1,4 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">RMNG Watch</string>
+    <string name="widget_name">RMNG fleet</string>
+    <string name="widget_description">The fleet ring and how many clones need you</string>
 </resources>

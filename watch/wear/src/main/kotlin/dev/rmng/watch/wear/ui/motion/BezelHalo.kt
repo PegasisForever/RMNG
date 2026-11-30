@@ -32,7 +32,8 @@ enum class HaloState { BUSY, WAITING, IDLE }
  * - IDLE: the halo fades out over [Motion.LONG_MS].
  *
  * Changes between states crossfade. Reduced motion shows the busy arc still at 12 o'clock and
- * the amber edge at full strength.
+ * the amber edge at full strength. In ambient ([Ambient]) the halo is a still [AMBIENT_ARC]
+ * ring in the state's color, [AMBIENT_EDGE_PX] in from the bezel, with no glow.
  */
 @Composable
 fun BezelHalo(
@@ -42,6 +43,7 @@ fun BezelHalo(
     clock: LiveClock = currentLiveClock(),
 ) {
     val motion = LocalMotion.current
+    val ambient = LocalAmbient.current
     val busyState = animateFloatAsState(
         if (state == HaloState.BUSY) 1f else 0f,
         if (state == HaloState.IDLE) motion.timed(Motion.LONG_MS, easing = Motion.EmphasizedAccelerate) else motion.timed(Motion.MEDIUM_MS),
@@ -61,6 +63,15 @@ fun BezelHalo(
         val c = Offset(size.width / 2f, size.height / 2f)
         val edge = size.minDimension / 2f
         val r = edge - w / 2f
+        val a = ambient.dim
+
+        if (a > 0f) {
+            val line = AMBIENT_ARC.toPx()
+            val ar = edge - AMBIENT_EDGE_PX - line / 2f
+            if (busy > 0f) drawCircle(RmngColors.Work, radius = ar, center = c, style = Stroke(width = line), alpha = a * busy)
+            if (waiting > 0f) drawCircle(RmngColors.Wait, radius = ar, center = c, style = Stroke(width = line), alpha = a * waiting)
+        }
+        if (a >= 1f) return@Canvas
 
         if (busy > 0f) {
             val angle = clock.loop(Motion.SWEEP_MS) * 360f
@@ -74,13 +85,13 @@ fun BezelHalo(
             )
             // The gradient's bright end leads: rotate so the head sits at [angle] from 12 o'clock.
             rotate(angle - 90f, c) {
-                drawCircle(brush, radius = r, center = c, style = Stroke(width = w), alpha = busy)
+                drawCircle(brush, radius = r, center = c, style = Stroke(width = w), alpha = busy * (1f - a))
             }
         }
 
         if (waiting > 0f) {
             val pulse = lerp(0.45f, 1f, clock.wave(Motion.BREATHE_MS))
-            val a = waiting * pulse
+            val shown = waiting * pulse * (1f - a)
             // Waiting.dc.html's inset glow: 80 px of blur at 35%, about 40 dp deep.
             val glow = 40.dp.toPx()
             fun at(inset: Float) = ((edge - inset) / edge).coerceIn(0f, 1f)
@@ -97,9 +108,9 @@ fun BezelHalo(
                 ),
                 radius = edge,
                 center = c,
-                alpha = a,
+                alpha = shown,
             )
-            drawCircle(amber, radius = r, center = c, style = Stroke(width = w), alpha = a)
+            drawCircle(amber, radius = r, center = c, style = Stroke(width = w), alpha = shown)
         }
     }
 }

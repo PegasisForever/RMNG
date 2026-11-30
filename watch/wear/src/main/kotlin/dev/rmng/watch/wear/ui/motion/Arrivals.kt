@@ -28,7 +28,8 @@ import kotlinx.coroutines.delay
 /**
  * Remembers which rows of a live list have played their entrance and which texts have typed
  * out, so each plays once, the first time it shows, and never again when the row scrolls
- * back into view or the screen recomposes.
+ * back into view or the screen recomposes. A screen that opens again on the same thread
+ * starts from the rows it already showed ([played]).
  */
 @Stable
 class Arrivals {
@@ -53,6 +54,12 @@ class Arrivals {
 
     fun typed(key: String) {
         typed += key
+    }
+
+    /** Records [keys] as entered and typed without playing anything: they already played on an earlier screen. */
+    fun played(keys: Collection<String>) {
+        entered += keys
+        typed += keys
     }
 
     /** True once for a delivery mark seen changing on screen: the check draws and buzzes once. */

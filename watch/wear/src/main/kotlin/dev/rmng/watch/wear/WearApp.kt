@@ -6,11 +6,16 @@ import dev.rmng.watch.shared.RmngApi
 import dev.rmng.watch.shared.RmngApiClient
 import dev.rmng.watch.shared.ServerConfig
 import dev.rmng.watch.shared.SummaryCache
+import dev.rmng.watch.wear.core.FleetBeats
 import dev.rmng.watch.wear.data.FleetRepository
 import dev.rmng.watch.wear.data.SurfaceUpdater
 import dev.rmng.watch.wear.data.WearPrefs
 import dev.rmng.watch.wear.data.WearSettings
+import dev.rmng.watch.wear.face.facePush
 import dev.rmng.watch.wear.io.Haptics
+import dev.rmng.watch.wear.io.LiveUpdates
+import dev.rmng.watch.wear.io.PhoneOpener
+import dev.rmng.watch.wear.io.RemotePhoneOpener
 import dev.rmng.watch.wear.io.Speaker
 import dev.rmng.watch.wear.net.Connection
 import dev.rmng.watch.wear.net.SwitchingTransport
@@ -27,7 +32,8 @@ class WearApp : Application() {
 
 /**
  * The app's long-lived objects. The tile, complication and Data Layer services use only the
- * stores and [surfaces], so a service start does not open the speech engine or the network.
+ * stores, [surfaces] and [liveUpdates], so a service start does not open the speech engine or
+ * the network.
  */
 class AppGraph(context: Context) {
     val app: Context = context.applicationContext
@@ -37,6 +43,7 @@ class AppGraph(context: Context) {
     val serverConfig = ServerConfig(app)
     val summaryCache = SummaryCache(app)
     val surfaces by lazy { SurfaceUpdater(app) }
+    val liveUpdates by lazy { LiveUpdates(app, summaryCache, scope) }
 
     val prefs: StateFlow<WearPrefs> by lazy { settings.prefs.stateIn(scope, SharingStarted.Eagerly, WearPrefs()) }
 
@@ -44,7 +51,12 @@ class AppGraph(context: Context) {
     val api: RmngApi by lazy { RmngApiClient(SwitchingTransport(connection)) }
     val haptics by lazy { Haptics(app) { prefs.value.haptics } }
     val speaker by lazy { Speaker(app) }
-    val fleet by lazy { FleetRepository(api, summaryCache, surfaces, haptics, scope) }
+
+    /** The fleet haptics' state. Screens mark the operator's own actions here ([FleetBeats.acted]). */
+    val fleetBeats = FleetBeats()
+    val fleet by lazy { FleetRepository(api, summaryCache, surfaces, haptics, scope, liveUpdates::onSummary, fleetBeats) }
+    val face by lazy { facePush(app) }
+    val phone: PhoneOpener by lazy { RemotePhoneOpener(app) }
 }
 
 val Context.graph: AppGraph get() = (applicationContext as WearApp).graph

@@ -1,12 +1,21 @@
 package dev.rmng.watch.wear.ui
 
+import android.content.ActivityNotFoundException
+import android.content.Context
+import android.content.Intent
+import android.net.Uri
+import android.provider.Settings
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import dev.rmng.watch.wear.ui.motion.collectAsHeldState
 import androidx.wear.compose.foundation.lazy.itemsIndexed
 import androidx.wear.compose.material3.Button
 import androidx.wear.compose.material3.ButtonDefaults
@@ -17,8 +26,11 @@ import androidx.wear.compose.material3.Text
 import dev.rmng.watch.wear.core.QuickReplies
 import dev.rmng.watch.wear.core.StatusText
 import dev.rmng.watch.wear.core.TransportMode
+import dev.rmng.watch.wear.face.FacePush
+import dev.rmng.watch.wear.face.SET_ACTIVE_PERMISSION
 import dev.rmng.watch.wear.graph
 import dev.rmng.watch.wear.io.rememberVoiceInput
+import kotlinx.coroutines.async
 import kotlinx.coroutines.launch
 
 @Composable
@@ -26,13 +38,41 @@ fun SettingsScreen(onReplies: () -> Unit) {
     val graph = LocalContext.current.graph
     val prefs by graph.prefs.collectAsStateWithLifecycle()
     val serverUrl by graph.serverConfig.serverUrl.collectAsStateWithLifecycle(null)
-    val status by graph.connection.status.collectAsStateWithLifecycle()
-    val live by graph.fleet.live.collectAsStateWithLifecycle()
+    val status by graph.connection.status.collectAsHeldState()
+    val live by graph.fleet.live.collectAsHeldState()
     val scope = rememberCoroutineScope()
 
     // Typing a URL on the watch: the system input screen.
     val editServer = rememberVoiceInput("Server URL") { scope.launch { graph.serverConfig.save(it) } }
     val editDirect = rememberVoiceInput("Wi-Fi URL, for example http://192.168.1.20:9000") { scope.launch { graph.settings.setDirectUrl(it) } }
+
+    // The watch face entry. Its calls run in the app's scope, so leaving Settings does not cut
+    // an install short.
+    val context = LocalContext.current
+    val face = graph.face
+    val faceState by face.state.collectAsHeldState()
+    LifecycleResumeEffect(face) {
+        graph.scope.launch { face.refresh() }
+        onPauseOrDispose { }
+    }
+    val askFace = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        graph.scope.launch { face.onPermissionResult(granted) }
+    }
+    val faceStep = { step: suspend () -> FacePush.Next ->
+        scope.launch {
+            if (graph.scope.async { step() }.await() == FacePush.Next.ASK_PERMISSION) askFace.launch(SET_ACTIVE_PERMISSION)
+        }
+    }
+    val onFace = { action: FaceAction ->
+        when (action) {
+            FaceAction.INSTALL -> faceStep(face::install)
+            FaceAction.ACTIVATE -> faceStep(face::activate)
+            FaceAction.ASK_PERMISSION -> askFace.launch(SET_ACTIVE_PERMISSION)
+            FaceAction.OPEN_SETTINGS -> context.openAppSettings()
+            FaceAction.RECHECK -> graph.scope.launch { face.refresh() }
+        }
+        Unit
+    }
 
     ListScreen { spec ->
         item { Title("Settings", spec) }
@@ -124,6 +164,19 @@ fun SettingsScreen(onReplies: () -> Unit) {
                 label = { Text("Haptics") },
             )
         }
+        faceItems(faceState, spec, onFace)
+    }
+}
+
+/**
+ * The app's page in the system settings, where a permission the prompt no longer offers is
+ * granted. Settings starts it from the activity, so it stays in the app's task.
+ */
+private fun Context.openAppSettings() {
+    try {
+        startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", packageName, null)))
+    } catch (_: ActivityNotFoundException) {
+        startActivity(Intent(Settings.ACTION_SETTINGS))
     }
 }
 

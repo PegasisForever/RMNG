@@ -8,6 +8,7 @@ import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.Easing
 import androidx.compose.animation.core.FiniteAnimationSpec
 import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.runtime.Composable
@@ -38,6 +39,13 @@ object Motion {
     /** Confirmations only: sent, delivered. */
     const val BOUNCY_DAMPING = 0.55f
     const val BOUNCY_STIFFNESS = 500f
+
+    /**
+     * One session opening out of the peek card the crown pulled in. Critically damped, so the
+     * clip and the flying parts never overshoot.
+     */
+    const val FLOW_DAMPING = 1f
+    const val FLOW_STIFFNESS = 300f
 
     /** One breath of an ambient "alive" signal, ease in out sine. */
     const val BREATHE_MS = 2400
@@ -90,9 +98,12 @@ object Motion {
  * The motion in effect: the tokens, or their reduced form when the system animator duration
  * scale is 0 (springs become [Motion.MICRO_MS] fades, infinite animations hold still).
  * Read it with [LocalMotion].
+ *
+ * [instant] is the ambient form ([Ambient]): reduced, and every spec snaps, so a change that
+ * reaches the dimmed screen on a tick draws one frame.
  */
 @Immutable
-class MotionSpec(val reduced: Boolean) {
+class MotionSpec(val reduced: Boolean, val instant: Boolean = false) {
     fun <T> snappy(visibilityThreshold: T? = null): FiniteAnimationSpec<T> =
         if (reduced) fade() else spring(Motion.SNAPPY_DAMPING, Motion.SNAPPY_STIFFNESS, visibilityThreshold)
 
@@ -101,6 +112,9 @@ class MotionSpec(val reduced: Boolean) {
 
     fun <T> bouncy(visibilityThreshold: T? = null): FiniteAnimationSpec<T> =
         if (reduced) fade() else spring(Motion.BOUNCY_DAMPING, Motion.BOUNCY_STIFFNESS, visibilityThreshold)
+
+    fun <T> flow(visibilityThreshold: T? = null): FiniteAnimationSpec<T> =
+        if (reduced) fade() else spring(Motion.FLOW_DAMPING, Motion.FLOW_STIFFNESS, visibilityThreshold)
 
     /** A tween for something arriving: emphasized decelerate. */
     fun <T> enter(durationMs: Int = Motion.MEDIUM_MS, delayMs: Int = 0): FiniteAnimationSpec<T> =
@@ -124,21 +138,37 @@ class MotionSpec(val reduced: Boolean) {
     /** The distance a thing travels on entry: [full] normally, 0 when reduced (it only fades). */
     fun travel(full: Float): Float = if (reduced) 0f else full
 
-    private fun <T> fade(): FiniteAnimationSpec<T> = tween(Motion.MICRO_MS, easing = LinearEasing)
+    private fun <T> fade(): FiniteAnimationSpec<T> = if (instant) snap() else tween(Motion.MICRO_MS, easing = LinearEasing)
 
     /**
      * The Material motion scheme for the Wear components: their expressive springs, or
-     * [Motion.MICRO_MS] tweens when reduced.
+     * [Motion.MICRO_MS] tweens when reduced, or snaps when [instant].
      */
-    fun materialScheme(): MotionScheme = if (reduced) ReducedScheme else MotionScheme.expressive()
+    fun materialScheme(): MotionScheme = when {
+        instant -> InstantScheme
+        reduced -> ReducedScheme
+        else -> MotionScheme.expressive()
+    }
 
-    override fun equals(other: Any?): Boolean = other is MotionSpec && other.reduced == reduced
-    override fun hashCode(): Int = reduced.hashCode()
+    override fun equals(other: Any?): Boolean = other is MotionSpec && other.reduced == reduced && other.instant == instant
+    override fun hashCode(): Int = 31 * reduced.hashCode() + instant.hashCode()
 
     companion object {
         val Full = MotionSpec(false)
         val Reduced = MotionSpec(true)
+
+        /** Ambient mode: nothing moves, every change lands in one frame. */
+        val Ambient = MotionSpec(reduced = true, instant = true)
     }
+}
+
+private object InstantScheme : MotionScheme {
+    override fun <T> defaultSpatialSpec(): FiniteAnimationSpec<T> = snap()
+    override fun <T> fastSpatialSpec(): FiniteAnimationSpec<T> = snap()
+    override fun <T> slowSpatialSpec(): FiniteAnimationSpec<T> = snap()
+    override fun <T> defaultEffectsSpec(): FiniteAnimationSpec<T> = snap()
+    override fun <T> fastEffectsSpec(): FiniteAnimationSpec<T> = snap()
+    override fun <T> slowEffectsSpec(): FiniteAnimationSpec<T> = snap()
 }
 
 private object ReducedScheme : MotionScheme {

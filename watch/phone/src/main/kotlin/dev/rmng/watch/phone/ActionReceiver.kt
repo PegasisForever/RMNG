@@ -17,9 +17,10 @@ import kotlinx.coroutines.withTimeout
 
 /**
  * Handles the notification actions, from the phone or bridged from the watch: Reply, Mark seen,
- * Mute, and Stop on the stream notification. Each call runs in [goAsync] under a timeout, and
- * the notification then shows what happened. Also gets the attention notifications' delete
- * intent, so a dismissed clone is not posted again when the stream reconnects.
+ * Mute, Open on watch, and Stop on the stream notification. Each call runs in [goAsync] under a
+ * timeout, and the notification then shows what happened. Also gets the attention
+ * notifications' delete intent, so a dismissed clone is not posted again when the stream
+ * reconnects.
  */
 class ActionReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
@@ -60,9 +61,15 @@ class ActionReceiver : BroadcastReceiver() {
         }
     }
 
-    private suspend fun handle(context: Context, action: String, clone: String, reply: String?) {
+    private suspend fun handle(context: Context, requested: String, clone: String, reply: String?) {
         val notifier = Notifier(context)
         val url = ServerConfig(context).load()
+        if (requested == ACTION_OPEN_ON_WATCH) {
+            openOnWatch(context, notifier, clone, url)
+            return
+        }
+        // The first reply choice, the one a double pinch on the watch sends, sends no text.
+        val action = if (requested == ACTION_REPLY && AttentionText.marksSeen(reply)) ACTION_SEEN else requested
         val failure = when (action) {
             ACTION_REPLY -> "Not sent"
             ACTION_SEEN -> "Not marked seen"
@@ -116,6 +123,20 @@ class ActionReceiver : BroadcastReceiver() {
         }
     }
 
+    /** Starts the watch app at [clone]. The notification shows a line only when that fails. */
+    private suspend fun openOnWatch(context: Context, notifier: Notifier, clone: String, url: String?) {
+        try {
+            withTimeout(TIMEOUT_MS) { OpenOnWatch.open(context, clone) }
+        } catch (e: TimeoutCancellationException) {
+            notifier.appendLine(clone, AttentionText.failed(AttentionText.NOT_OPENED, e), fromMe = false, url)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w(TAG, "open on watch for $clone failed", e)
+            notifier.appendLine(clone, AttentionText.failed(AttentionText.NOT_OPENED, e), fromMe = false, url)
+        }
+    }
+
     /**
      * A reply means the operator saw the clone. Clearing `unread` also re-arms the server's
      * attention edge, so the next stop notifies again. Best effort.
@@ -139,6 +160,9 @@ class ActionReceiver : BroadcastReceiver() {
         const val ACTION_REPLY = "dev.rmng.watch.action.REPLY"
         const val ACTION_SEEN = "dev.rmng.watch.action.SEEN"
         const val ACTION_MUTE = "dev.rmng.watch.action.MUTE"
+
+        /** The watch-only action: starts the RMNG watch app at the clone, through [OpenOnWatch]. */
+        const val ACTION_OPEN_ON_WATCH = "dev.rmng.watch.action.OPEN_ON_WATCH"
         const val ACTION_STOP_STREAM = "dev.rmng.watch.action.STOP_STREAM"
 
         /** The delete intent of an attention notification: a swipe, Clear all, or a dismissal on the watch. */

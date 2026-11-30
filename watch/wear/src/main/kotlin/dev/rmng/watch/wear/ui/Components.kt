@@ -11,6 +11,11 @@ import androidx.compose.foundation.text.BasicText
 import androidx.compose.ui.graphics.ColorProducer
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.runtime.remember
@@ -44,6 +49,9 @@ import androidx.wear.compose.foundation.lazy.rememberTransformingLazyColumnState
 import androidx.wear.compose.material3.Icon
 import androidx.wear.compose.material3.ListHeader
 import androidx.wear.compose.material3.ScreenScaffold
+import androidx.wear.compose.material3.ScrollIndicator
+import androidx.wear.compose.material3.ScrollIndicatorDefaults
+import androidx.compose.animation.core.snap
 import androidx.wear.compose.material3.SurfaceTransformation
 import androidx.wear.compose.material3.Text
 import androidx.wear.compose.material3.TimeSource
@@ -65,6 +73,12 @@ import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.graphicsLayer
+import dev.rmng.watch.wear.ui.motion.AMBIENT_EDGE_PX
+import dev.rmng.watch.wear.ui.motion.AmbientTimeSource
+import dev.rmng.watch.wear.ui.motion.LocalAmbient
+import dev.rmng.watch.wear.ui.motion.LocalMotion
+import dev.rmng.watch.wear.ui.motion.hiddenInAmbient
+import kotlinx.coroutines.delay
 
 /** Status colors shared by the fleet, the sessions and the tile: the [RmngColors] state colors. */
 object StatusColors {
@@ -172,13 +186,22 @@ val LocalTimeSource = staticCompositionLocalOf<TimeSource?> { null }
 /**
  * The curved time at the top (`t-arc`, `arcMedium`, in `--on-surface-var`), [top] in from the
  * bezel. Main.dc.html sets its baseline 37 dp in from the edge, inside the fleet ring.
+ *
+ * In ambient it changes on the ambient tick, and keeps [AMBIENT_EDGE_PX] in from the bezel.
  */
 @Composable
 fun RmngTimeText(top: Dp = 2.dp) {
-    val source = LocalTimeSource.current ?: TimeTextDefaults.rememberTimeSource(TimeTextDefaults.timeFormat())
+    val ambient = LocalAmbient.current
+    val format = TimeTextDefaults.timeFormat()
+    val source = LocalTimeSource.current ?: if (ambient.active) {
+        remember(ambient, format) { AmbientTimeSource(ambient, format, System::currentTimeMillis) }
+    } else {
+        TimeTextDefaults.rememberTimeSource(format)
+    }
+    val edge = with(LocalDensity.current) { AMBIENT_EDGE_PX.toDp() }
     TimeText(
         timeSource = source,
-        contentPadding = PaddingValues(top = top),
+        contentPadding = PaddingValues(top = if (ambient.active) maxOf(top, edge) else top),
     ) { time -> timeTextCurvedText(time, TimeStyle) }
 }
 
@@ -217,16 +240,59 @@ fun ListScreen(
     content: TransformingLazyColumnScope.(TransformationSpec) -> Unit,
 ) {
     val spec = rememberTransformationSpec()
+    val crown = rememberCardCrown(state)
     if (edgeButton != null) {
-        ScreenScaffold(scrollState = state, edgeButton = edgeButton) { padding ->
-            TransformingLazyColumn(state = state, contentPadding = padding) { content(spec) }
+        ScreenScaffold(scrollState = state, edgeButton = edgeButton, scrollIndicator = { ListScrollIndicator(state) }) { padding ->
+            TransformingLazyColumn(state = state, modifier = crown.modifier, contentPadding = padding, rotaryScrollableBehavior = crown.behavior) { content(spec) }
         }
     } else {
-        ScreenScaffold(scrollState = state) { padding ->
-            TransformingLazyColumn(state = state, contentPadding = padding) { content(spec) }
+        ScreenScaffold(scrollState = state, scrollIndicator = { ListScrollIndicator(state) }) { padding ->
+            TransformingLazyColumn(state = state, modifier = crown.modifier, contentPadding = padding, rotaryScrollableBehavior = crown.behavior) { content(spec) }
         }
     }
 }
+
+/**
+ * The scroll indicator of a list in a [ScreenScaffold]. ScrollIndicator's default direction
+ * reads `state.layoutInfo` in composition, and layoutInfo changes on every measure, so the
+ * indicator would recompose on every scroll frame. No list here lays out in reverse. It hides
+ * in ambient: it sits at the bezel.
+ */
+@Composable
+fun ListScrollIndicator(state: TransformingLazyColumnState) {
+    ScrollIndicator(
+        state,
+        modifier = Modifier.hiddenInAmbient(LocalAmbient.current),
+        reverseDirection = false,
+        // In ambient a list that changes on a tick moves the indicator in one frame.
+        positionAnimationSpec = if (LocalMotion.current.instant) snap() else ScrollIndicatorDefaults.PositionAnimationSpec,
+    )
+}
+
+/**
+ * The wall clock in ms, read again every [periodMs], so an age shown from it ("40 s", "4 min")
+ * is at most that stale. Between reads it holds still, and a card that shows it skips
+ * recomposition when nothing else about it changed. In ambient it is read in the frame of each
+ * ambient tick only, and again as the screen wakes.
+ */
+@Composable
+fun rememberNow(periodMs: Long = NOW_PERIOD_MS, clock: () -> Long = System::currentTimeMillis): Long {
+    val read by rememberUpdatedState(clock)
+    val ambient = LocalAmbient.current
+    // A new read as the screen wakes, so its first frame does not draw the age from before ambient.
+    var now by remember(ambient.active) { mutableLongStateOf(read()) }
+    if (ambient.active) return remember(ambient.ticks) { read() }
+    LaunchedEffect(periodMs) {
+        while (true) {
+            delay(periodMs)
+            now = read()
+        }
+    }
+    return now
+}
+
+/** How often [rememberNow] reads the clock. */
+const val NOW_PERIOD_MS = 15_000L
 
 /**
  * The side margin of a list's rows and cards: Main.dc.html's rows are 176 dp of the 228 dp

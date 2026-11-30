@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<WatchFaceInfo>
+    <Preview value="@drawable/preview" />
+    <MultipleInstancesAllowed value="false" />
+    <!-- The accent color and three complication slots. -->
+    <Editable value="true" />
+</WatchFaceInfo>

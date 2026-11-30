@@ -5,6 +5,7 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.text.PlatformTextStyle
@@ -18,15 +19,21 @@ import androidx.compose.ui.text.style.LineHeightStyle
 import androidx.compose.ui.text.style.TextMotion
 import androidx.compose.ui.unit.sp
 import androidx.wear.compose.foundation.CurvedTextStyle
+import androidx.wear.compose.foundation.LocalAmbientModeManager
 import androidx.wear.compose.foundation.LocalReduceMotion
 import androidx.wear.compose.material3.ColorScheme
 import androidx.wear.compose.material3.MaterialTheme
 import androidx.wear.compose.material3.Typography
 import dev.rmng.watch.wear.R
+import dev.rmng.watch.wear.ui.CrownFeedback
+import dev.rmng.watch.wear.ui.LocalCrownFeedback
+import dev.rmng.watch.wear.ui.LocalCrownTicks
 import dev.rmng.watch.wear.ui.motion.HapticChoreographer
+import dev.rmng.watch.wear.ui.motion.LocalAmbient
 import dev.rmng.watch.wear.ui.motion.LocalHaptics
 import dev.rmng.watch.wear.ui.motion.LocalMotion
 import dev.rmng.watch.wear.ui.motion.MotionSpec
+import dev.rmng.watch.wear.ui.motion.rememberAmbient
 import dev.rmng.watch.wear.ui.motion.rememberReduceMotion
 
 /**
@@ -129,6 +136,31 @@ object RmngColors {
 
     /** `--claude`: the Claude agent mark. Not a state color. */
     val Claude = Color(0xFFD97757)
+}
+
+/**
+ * The ambient palette (DESIGN.md, "Ambient"): a filled container becomes a thin outline in its
+ * state's 500 token, and a neutral one an outline in `--idle`.
+ */
+object AmbientInk {
+    /** The outline that stands in for a container of [fill]. */
+    fun line(fill: Color): Color = when (fill) {
+        RmngColors.AttnDeep, RmngColors.Attn, RmngColors.AttnHi -> RmngColors.Attn
+        RmngColors.MineDeep, RmngColors.Mine -> RmngColors.Mine
+        RmngColors.WaitDeep, RmngColors.WaitFill, RmngColors.Wait -> RmngColors.Wait
+        RmngColors.Work, RmngColors.WorkTx -> RmngColors.Work
+        RmngColors.Off -> RmngColors.Off
+        else -> RmngColors.Idle
+    }
+
+    /**
+     * The content color that stood on [fill]: [ink] when it reads on black, or the outline's
+     * color when it was dark ink on a bright fill (Speak's label, key 1's digit).
+     */
+    fun on(fill: Color, ink: Color): Color = if (ink.luminance() >= DARK_INK) ink else line(fill)
+
+    /** Ink under this relative luminance is dark ink: it disappears on black. */
+    private const val DARK_INK = 0.1f
 }
 
 /**
@@ -324,16 +356,51 @@ private val Scheme = ColorScheme(
     onErrorContainer = RmngColors.OnAttnDeep,
 )
 
+/** [Scheme] in ambient: the stock components keep their text and icons and lose their containers. */
+private val AmbientScheme = Scheme.copy(
+    primaryContainer = Color.Transparent,
+    secondaryContainer = Color.Transparent,
+    tertiaryContainer = Color.Transparent,
+    surfaceContainerLow = Color.Transparent,
+    surfaceContainer = Color.Transparent,
+    surfaceContainerHigh = Color.Transparent,
+    errorContainer = Color.Transparent,
+)
+
 /**
  * The app theme: pure black, the RMNG palette, Roboto Flex, the motion tokens (reduced when
- * the system removes animations) and the haptic choreographer.
+ * the system removes animations), the haptic choreographer and the crown's own haptics in lists
+ * ([crownFeedback]). [crownTicks] is the Haptics setting: off, the crown plays no haptics in
+ * lists either.
+ *
+ * It follows the [LocalAmbientModeManager] given to it ([LocalAmbient]): in ambient, motion is
+ * [MotionSpec.Ambient] and the stock components lose their containers.
  */
 @Composable
-fun RmngTheme(haptics: HapticChoreographer = HapticChoreographer.Silent, content: @Composable () -> Unit) {
+fun RmngTheme(
+    haptics: HapticChoreographer = HapticChoreographer.Silent,
+    crownTicks: Boolean = true,
+    crownFeedback: CrownFeedback = CrownFeedback.Silent,
+    content: @Composable () -> Unit,
+) {
     // The system "Remove animations" scale, or Wear's own reduce motion setting.
     val reduced = rememberReduceMotion() || LocalReduceMotion.current
-    val motion = remember(reduced) { if (reduced) MotionSpec.Reduced else MotionSpec.Full }
-    CompositionLocalProvider(LocalMotion provides motion, LocalHaptics provides haptics) {
-        MaterialTheme(colorScheme = Scheme, typography = AppTypography, motionScheme = motion.materialScheme(), content = content)
+    val ambient = rememberAmbient(LocalAmbientModeManager.current, wake = if (reduced) MotionSpec.Reduced else MotionSpec.Full)
+    val dimmed = ambient.active
+    val motion = remember(reduced, dimmed) {
+        when {
+            dimmed -> MotionSpec.Ambient
+            reduced -> MotionSpec.Reduced
+            else -> MotionSpec.Full
+        }
+    }
+    CompositionLocalProvider(
+        LocalMotion provides motion,
+        LocalAmbient provides ambient,
+        LocalHaptics provides haptics,
+        LocalCrownTicks provides crownTicks,
+        LocalCrownFeedback provides crownFeedback,
+    ) {
+        MaterialTheme(colorScheme = if (dimmed) AmbientScheme else Scheme, typography = AppTypography, motionScheme = motion.materialScheme(), content = content)
     }
 }

@@ -5,6 +5,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
@@ -13,6 +14,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.wear.compose.foundation.hierarchicalFocusGroup
 import androidx.navigation.NavBackStackEntry
 import androidx.navigation.NavType
@@ -20,10 +22,13 @@ import androidx.navigation.navArgument
 import androidx.wear.compose.navigation.SwipeDismissableNavHost
 import androidx.wear.compose.navigation.composable
 import androidx.wear.compose.navigation.rememberSwipeDismissableNavController
+import dev.rmng.watch.wear.core.LinkNotice
+import dev.rmng.watch.wear.graph
 import dev.rmng.watch.wear.ui.motion.ExpandOrigin
 import dev.rmng.watch.wear.ui.motion.ExpandingOverlay
 import dev.rmng.watch.wear.ui.motion.LocalExpandOrigin
 import dev.rmng.watch.wear.ui.motion.coveredBy
+import kotlinx.coroutines.delay
 
 /** Routes. Ids are URI encoded into the path. */
 private object Routes {
@@ -52,25 +57,49 @@ private object Routes {
 /** A path argument. Navigation decodes it. */
 private fun NavBackStackEntry.arg(name: String): String = arguments?.getString(name) ?: ""
 
+/**
+ * The app's screens. The fleet is the start, and a clone opens over it as an overlay. [links]
+ * holds the deep links MainActivity received: each lands on the fleet and opens its clone
+ * there ([followLink]), so back always returns to the fleet.
+ */
 @Composable
-fun WearNav() {
+fun WearNav(links: LinkInbox = remember { LinkInbox() }) {
     val nav = rememberSwipeDismissableNavController()
     val origin = remember { ExpandOrigin() }
+    // The clone open over the fleet. Here, not in the fleet destination, so a link can open one.
+    var open by rememberSaveable { mutableStateOf<String?>(null) }
+    var notice by remember { mutableStateOf<LinkNotice?>(null) }
+    val summary = LocalContext.current.graph.fleet.summary
+    // The operator takes over: a link still waiting for the fleet is dropped.
+    fun moved() {
+        links.drop()
+        notice = null
+    }
     CompositionLocalProvider(LocalExpandOrigin provides origin) {
         SwipeDismissableNavHost(navController = nav, startDestination = Routes.FLEET) {
             composable(Routes.FLEET) {
                 // A clone opens over the fleet, grown from its card, and closes back into it.
-                var open by rememberSaveable { mutableStateOf<String?>(null) }
                 // The fleet holds still only while the clone fully covers it, so it moves again
                 // as soon as a back gesture starts to show it.
-                val hidden by remember { derivedStateOf { origin.cover >= 0.999f } }
+                val hidden by remember { derivedStateOf { origin.hidden } }
                 Box(Modifier.fillMaxSize()) {
                     Box(Modifier.fillMaxSize().hierarchicalFocusGroup(active = open == null).coveredBy(origin)) {
                         FleetScreen(
-                            onClone = { open = it },
-                            onUsage = { nav.navigate(Routes.USAGE) },
-                            onSettings = { nav.navigate(Routes.SETTINGS) },
+                            onClone = {
+                                moved()
+                                open = it
+                            },
+                            onUsage = {
+                                moved()
+                                nav.navigate(Routes.USAGE)
+                            },
+                            onSettings = {
+                                moved()
+                                nav.navigate(Routes.SETTINGS)
+                            },
                             covered = open != null && hidden,
+                            notice = notice,
+                            front = open == null,
                         )
                     }
                     open?.let { id ->
@@ -90,6 +119,26 @@ fun WearNav() {
             }
             nested(nav)
         }
+    }
+    FollowLinks(
+        links,
+        LinkHost(
+            nav = nav,
+            origin = origin,
+            summary = summary,
+            open = { open },
+            setOpen = { open = it },
+            notify = { notice = it },
+            fleetRoute = Routes.FLEET,
+            sessionsRoute = { id -> Routes.sessions(id, openWaiting = true) },
+        ),
+    )
+    // A notice about a link stays a moment. The waiting one stays until the wait ends.
+    LaunchedEffect(notice) {
+        val shown = notice ?: return@LaunchedEffect
+        if (shown is LinkNotice.Waiting) return@LaunchedEffect
+        delay(LINK_NOTICE_MS)
+        if (notice == shown) notice = null
     }
 }
 
@@ -111,30 +160,9 @@ private fun androidx.navigation.NavGraphBuilder.nested(nav: androidx.navigation.
             defaultValue = false
         }),
     ) { entry ->
-        val id = entry.arg("id")
-        val openWaiting = entry.arguments?.getBoolean(Routes.WAITING) == true
-        // A session opens over the list, grown from its card, and closes back into it: the
-        // fleet's pattern, with an origin of its own so the two covers never mix.
-        val origin = remember { ExpandOrigin() }
-        var open by rememberSaveable { mutableStateOf<String?>(null) }
-        val hidden by remember { derivedStateOf { origin.cover >= 0.999f } }
-        CompositionLocalProvider(LocalExpandOrigin provides origin) {
-            Box(Modifier.fillMaxSize()) {
-                Box(Modifier.fillMaxSize().hierarchicalFocusGroup(active = open == null).coveredBy(origin)) {
-                    // The list stops polling while a session is open over it: the session
-                    // has its own stream.
-                    SessionsScreen(id, onSession = { open = it }, covered = open != null && hidden, paused = open != null, openWaiting = openWaiting)
-                }
-                open?.let { sid ->
-                    key(sid) {
-                        ExpandingOverlay(sid, onClosed = { open = null }, modifier = Modifier.hierarchicalFocusGroup(active = true)) { transform ->
-                            SessionScreen(id, sid, transform = transform)
-                        }
-                    }
-                }
-            }
-        }
+        SessionsDestination(entry.arg("id"), openWaiting = entry.arguments?.getBoolean(Routes.WAITING) == true)
     }
+    // No list here, so no deck: the session stays the one it opened on.
     composable(Routes.SESSION) { entry -> SessionScreen(entry.arg("id"), entry.arg("sid")) }
     composable(Routes.CHAT) { entry -> HostChatScreen(entry.arg("id")) }
     composable(Routes.SHOT) { entry -> ScreenshotScreen(entry.arg("id")) }

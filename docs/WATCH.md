@@ -4,7 +4,8 @@ RMNG has a Wear OS app for the watch and an Android companion app for the phone.
 shows the fleet, a clone's agent sessions and its host agent chat, and sends text into a session
 by voice. The phone app carries the watch's traffic to the control server and posts a
 notification when a clone needs you. The source is in [`watch/`](../watch): the modules
-`shared`, `wear` (the watch app) and `phone` (the companion). The design is in
+`shared`, `wear` (the watch app), `phone` (the companion) and `watchface` (the RMNG watch
+face). The design is in
 [`watch/design/`](../watch/design): `DESIGN.md` for motion and behavior, `TOKENS.md` and the
 `mockups/` artboards for color, type and layout.
 
@@ -28,32 +29,52 @@ sends it as the summary's `attention` list.
   end of the list, also before the watch has reached the server. Usage joins it once the watch
   has a summary.
 - **Bezel ring.** The fleet screen's edge has one arc per clone, in list order. When a clone
-  starts to need you, its arc flashes and the watch plays a double click. Scrolling the list
-  lights the arc of the row in focus. When the server cannot be reached, the ring dims and goes
-  still, and Retry shows at the bottom edge. With no stored summary, the screen says "Can't
-  reach RMNG" and the path it tried. With one, the counts stay, and a line under them gives the
-  error and the summary's age.
+  starts to need you, its arc flashes and the watch plays two strong clicks with the ripple.
+  Scrolling the list lights the arc of the row in focus. When the server cannot be reached, the
+  ring dims and goes still, and Retry shows at the bottom edge. With no stored summary, the
+  screen says "Can't reach RMNG" and the path it tried. With one, the counts stay, and a line
+  under them gives the error and the summary's age.
 - **Clone.** Tap a row. The clone screen has the title, state and ticket, then Sessions with the
   session counts. Under them are the host agent's activity and its last 3 messages. The buttons
   are Screenshot, Mark seen, Mute or Unmute, and Show on desk. Speak sends what you say to the
   host agent, as text. Show on desk asks first, because it switches the clone on every open desk
   and phone. Screenshot is off for a headless clone. When the clone has exactly one waiting
   session, Sessions opens the list and then that session.
+- **Opening at a clone.** The tile, the complication, the RMNG watch face, the phone's "Open on
+  watch", Continue's Open and a Live Update start the app at a clone. The clone opens over the
+  fleet, so back returns to the fleet. When the fleet is already on screen, the clone grows out
+  of its card as a tap would open it. A link that asks for the waiting session opens Sessions
+  over the clone too, if the summary still shows exactly one waiting session. The clone then
+  fades in under Sessions instead of growing out of its card. A link that comes while the app
+  shows another screen goes back to the fleet first. A clone the fleet does not have leaves the
+  app on the fleet with "No clone <id>", or "No such clone" when the id cannot be a clone's name.
+  Before the first summary, the link waits up to 10 seconds. After a moment it shows "Waiting
+  for the fleet", and at the end "No fleet data yet". Opening another screen during the wait, or
+  leaving the app, drops the link. Reopening the app from Recents does not follow its first link
+  again.
 - **Sessions.** One card per agent session in the clone (Claude Code, Codex or Cursor): its
   status, the tool it runs or the question it asks, and its last words. The list refreshes every
-  3 seconds while it is on screen.
+  3 seconds while it is on screen. While the screen is dimmed, it refreshes about once a minute,
+  when the watch wakes the app.
 - **Session.** A live transcript of one session. Speak, "Interrupt and speak" and Read aloud
   sit at the bottom. Quick replies show as one-tap chips while the session takes messages and is
   neither busy nor waiting, and "More replies" opens the full list. When you have scrolled up, a
-  pill counts the new rows. While the session waits, the screen shows what it asks. If its tmux
-  pane is known, number keys follow the question in the list and Esc is the bottom button,
-  until it stops waiting. See
+  pill counts the new rows. While the session waits, its question scrolls to the top of the
+  screen, and new rows or reading aloud do not move it from there. If its tmux pane is known,
+  number keys follow the question in the list and Esc is the bottom button, until it stops
+  waiting. A tap on a tool row shows its result. A result over 900 characters is cut there and
+  ends with Open on phone. See
   [Talking to sessions](#talking-to-sessions).
 - **Voice.** Speak opens a listening screen that shows the words as they are heard. When you
   stop talking, the text goes out. "Send now" ends listening early, and Cancel drops it. After a
   miss, it offers Keyboard, and "Try again" when another try may work. A watch with no speech
   recognition service, or an app without the microphone permission, uses the system recognizer,
   then the system keyboard.
+- **Double pinch.** On Wear OS 7 (API level 37) and later, Pixel Watch's one-handed double pinch
+  does the one thing a screen leads with. On the fleet it opens the clone that needs you, and on
+  that clone it presses Sessions, which leads to the waiting session. On a session that is not
+  waiting it presses Speak, and on the voice screen Send now. A pinch never answers a waiting
+  session. A wrist turn stays the system's back. See [Double pinch](#double-pinch).
 - **Read aloud.** Speaks the newest assistant message and highlights the word being read. A tap
   stops it. With "Auto read aloud" on, an open session or host chat screen reads new assistant
   text as it arrives.
@@ -63,35 +84,117 @@ sends it as the summary's `attention` list.
   session.
 - **Screenshot.** Monitor 0 of the clone as an image sized to the watch screen, or twice that on
   the Direct path. The crown and a pinch zoom, a drag pans a zoomed image, a double tap toggles
-  2x, and Refresh fetches a new image. Swipe right to go back. While the image is zoomed in, the
-  swipe can pan it instead, so double tap or turn the crown back to the fitted size first.
+  2x, and Refresh fetches a new image. Open on phone sits left of Refresh. Swipe right to go
+  back. While the image is zoomed in, the swipe can pan it instead, so double tap or turn the
+  crown back to the fitted size first.
+- **Open on phone.** It opens the clone in the web app in the phone's browser, at
+  `<Server URL>/?clone=<clone id>`. That is the watch's Server URL, the one the phone sends, not
+  the Wi-Fi URL. The web app puts the clone on the screen, as a tap on it there does, so it
+  also switches the clone on every open desk. The watch shows Material's Open on phone
+  dialog, "Check your phone", for 4 seconds. A tap while the phone has not answered sends
+  nothing more and shows that dialog again. The watch says "No server URL" when none is set,
+  and "Phone not connected" when the watch reports no reachable phone or the phone goes away
+  during the launch. When the phone does not take the link within 10 seconds, or reports a
+  failure, it says "Not opened" and asks you to check that the phone has a browser. The watch
+  cannot tell a missing browser from other failures. When the watch cannot tell whether the
+  phone is connected, it tries.
 - **Usage.** Each account's 7 day window, with a second window inside it: the Fable window for a
   Claude account, the 5 hour window for a Codex account. It also shows the 7 day reset time and
   a mark where an even pace would be now. The other accounts' small gauges are below, one crown
   turn down. A tap on one picks that account.
 - **Settings.** Server URL, Wi-Fi URL, Transport, Quick replies, Auto read aloud and Haptics. See
   [On the watch](#on-the-watch).
+- **Always on.** When you lower your wrist, the open screen stays up, dimmed: fills turn to thin
+  outlines, rings to thin lines, and Speak and the other bottom buttons hide. Nothing moves.
+  Streams keep running, but the screen shows their news, the time and the ages only about once
+  a minute, when the watch wakes the app. A dialog, such as Open on phone's, steps aside, and a
+  double pinch does nothing. Raise your wrist and the screen comes back where you left it, with
+  its dialog.
+- **Live Update.** When a reply you send from the watch reaches a session, a notification
+  follows that clone: its title, "Agent working" and a timer from the send. It goes when the
+  clone needs you or stops. See
+  [Live Update while the agent works](#live-update-while-the-agent-works).
 
-Haptics: a click on each press, a tick for a crown step, a tick then a click when a message is
-delivered, and a heavy click when a send or an action fails or may not have gone out. While the
-app is open, a double click marks a clone that starts to need you. The Haptics setting turns
-them all off.
+Haptics: a click on each press. A tick then a click when a message or an action (a key, Mark
+seen, Stop) is delivered or the phone takes an Open on phone link, and a heavy click when a send
+or an action fails or may not have gone out. While the app is open, each change in the fleet
+has its own feel:
+
+- A clone starts to need you: two strong clicks, at once also while the screen is dimmed.
+- A clone starts working: one soft, low tick. It stays silent while the screen is dimmed,
+  because the dimmed screen shows the change only at its next once a minute update.
+- A clone stops working and does not need you: a swell that ends in a click. When it stops
+  and needs you, you feel the two clicks instead.
+
+These follow the "needs you" filter: a muted clone or a sub clone plays nothing. A change you
+caused from the watch plays nothing either, because your send already confirmed it: the run
+start after a reply, a number key or a host agent message, and the run end after Esc or the host
+agent's stop, within 3 minutes. A send that failed for sure, such as a refusal or no connection,
+does not count, so the clone's next change still plays. The end of a run you started still
+plays. A summary that changes several clones plays one haptic, the strongest, and what changed
+while the app was closed or reconnecting plays nothing.
+
+The crown ticks as it turns a list. On a list of cards on API 36 and later, it ticks once as
+each card passes the middle of the screen. On a transcript, and on API 34 and 35, it plays the
+system's crown tick. Turning past the end of a list gives a bump, and a click marks the crown
+moving an open session to the next or previous one. On a screenshot, the crown ticks at each
+zoom step (1.4x, 2x, 2.8x, 4x and 5.7x) and bumps once at the fitted size and at 6x. On API 34
+and 35 the zoom steps tick and the ends do not bump. A double pinch clicks once, as a tap on the
+same button does. The Haptics setting turns them all off.
+
+The watch builds each pattern from the vibration primitives it supports, and falls back to
+plainer ones, then to the system's click, tick and double click. The app logs what the watch
+supports, and the pattern each haptic plays, when it starts: `adb logcat -s RmngHaptics`.
 
 ### Tile and complication
 
 - **Tile "RMNG fleet".** A ring with one arc per state group, the count of clones that need
-  you, the working and idle counts (and offline, when there are any), and Open. The title of one
-  clone that needs you shows above Open when it fits. On a small screen or at a large font size
-  it does not, and the counts line wraps.
+  you, the working and idle counts (and offline, when there are any), and an edge button. The
+  title of one clone that needs you shows above the button when it fits. On a small screen or at
+  a large font size it does not, and the counts line wraps. The button is Continue when a clone
+  needs you, else Open. A tap anywhere else opens the app at the clone that needs you, or at
+  the first of several, and at its waiting session when it has exactly one.
+- **Age line.** The top line of the tile says when the watch stored the summary: "Just now",
+  "4m ago", "2h ago" or "3d ago". It counts up by itself between tile updates, and turns amber
+  after 30 minutes. The phone pushes only changed summaries, so a quiet fleet ages it too.
+- **Continue.** Sends "continue" to the first clone that needs you. The tile names that clone
+  above the button when its title fits. A screen always names the clone and the session, and
+  counts down 3 seconds, with Undo. Swiping it away also cancels. Leaving it with the side
+  button, or the screen turning off, does not: the countdown runs on and sends. Then it sends
+  with priority `next`, as Speak does, shows how the send went, and closes. It sends only to a
+  session that waits for its next prompt: idle, and able to take messages. When the clone has a
+  dialog open, or not exactly one such session, it opens the clone in the app instead, at the
+  dialog's session when there is one. A failed send offers Retry and Open. Retry reads the
+  sessions again and counts down again, so it too sends only to an idle session. A send that
+  may have gone out offers only Open. A finished or failed screen closes when you leave it. A
+  tap on Continue while an earlier screen is still open keeps that screen's countdown when it
+  is for the same clone. Otherwise the earlier Continue stops before it sends, and the new one
+  starts. Only the tile's own tap starts a countdown: it carries a random key the app keeps for
+  this install. A launch from another app lacks the key, so it opens the clone in the app
+  instead and sends nothing. A delivered send starts the clone's
+  [Live Update](#live-update-while-the-agent-works).
 - **Complication "RMNG attention".** As short text, the count of clones that need you. As a
   ranged value, working clones out of the clones that are not offline, with the same count as its
-  text. A tap opens the app. The watch pushes a new count to the watch face as soon as it stores
-  the summary. It pushes a change to the working clones alone at most once a minute, and such a
-  push can wait until the watch wakes or the app opens.
+  text. As weighted elements, the tile's ring: one segment each for the clones that need you,
+  working, idle and offline, in the tile's colors, with the count as its text. As long text, the
+  title of the first clone that needs you under "2 need you", or "Nothing needs you" with the
+  working, idle and offline counts. Every type counts what the tile counts. A tap opens the app
+  at the first clone that needs you, and at that clone's waiting session when it has exactly
+  one. When none needed you at the last update, the app opens whichever clone needs you when it
+  opens, or stays on the fleet.
+- **Complication updates.** The watch pushes a new count, or a different first clone that needs
+  you, to the watch face as soon as it stores the summary. It pushes any other change at most
+  once every 5 minutes, the average rate the complications guide allows. Such a push can wait
+  until the watch wakes or the app opens.
 
 Both read the fleet summary the watch has stored. The phone pushes each changed summary while it
 holds the attention stream, and the watch app writes it while the app is open. With neither, the
 tile and the complication keep showing the last summary.
+
+The watch asks the system to redraw the tile at once when who needs you changes: the count, or
+the first clone that needs you. For any other newly stored summary it asks at most once a
+minute, and a change inside the minute waits for the minute to end. That wait is lost if the
+watch app's process ends, and the age line then shows how old the tile's data is.
 
 ### The phone app
 
@@ -105,10 +208,18 @@ The phone app is named RMNG Watch.
   notification for each clone that starts to need you.
 - **Notifications.** One per clone, titled with the clone's name. The message is the agent's last
   words, else "The clone is now idle." or "The clone went offline.". The actions are Reply (the
-  choices continue, yes and stop, or your own words), Mark seen and Mute. Android bridges phone
-  notifications and their actions to a paired watch.
+  choices Mark seen, continue, yes and stop, or your own words), Mark seen and Mute. Android
+  bridges phone notifications to a paired watch. There the actions are Reply, shown inline, Open
+  on watch, Mark seen and Mute. Open on watch opens the RMNG watch app at the clone.
 - **Screen.** The fleet as a ring with its counts, the stream's status, whether a watch is
   connected, and "Recent attention": the newest event of each clone, at most 8.
+- **Home screen widget "RMNG fleet".** The fleet ring with the count of clones that need you
+  inside it, and the time the phone stored the summary ("as of 14:32", "as of Mon 14:32" or "as
+  of Nov 28"). At 2 by 2 that is all. Wider, the working, idle and offline counts stand beside the
+  ring. Taller, they sit under it, as on the app's screen. A tap opens the app. The widget shows
+  the summary the attention stream last stored, so with the stream off it keeps the last one. The
+  phone stores a summary only when the fleet changes, so on a quiet fleet the time stays put while
+  the stream runs.
 
 ## What it needs
 
@@ -138,27 +249,49 @@ The phone app is named RMNG Watch.
 ## Build
 
 1. If `watch/local.properties` does not exist, create it with one line: `sdk.dir=<path to the Android SDK>`. Git ignores this file.
-2. Build both debug apps:
+2. Build both release apps:
 
    ```sh
    cd watch
    export JAVA_HOME=/usr/lib/jvm/java-21-openjdk-amd64   # the JDK the builds here used
-   ./gradlew :wear:assembleDebug :phone:assembleDebug
+   ./gradlew :wear:assembleRelease :phone:assembleRelease
    ```
 
 The APK (Android application package) files land here:
 
-| App | Debug build | Release build |
+| App | Release build | Debug build |
 | --- | --- | --- |
-| Watch | `watch/wear/build/outputs/apk/debug/wear-debug.apk` | `watch/wear/build/outputs/apk/release/wear-release.apk` |
-| Phone | `watch/phone/build/outputs/apk/debug/phone-debug.apk` | `watch/phone/build/outputs/apk/release/phone-release.apk` |
+| Watch | `watch/wear/build/outputs/apk/release/wear-release.apk` | `watch/wear/build/outputs/apk/debug/wear-debug.apk` |
+| Phone | `watch/phone/build/outputs/apk/release/phone-release.apk` | `watch/phone/build/outputs/apk/debug/phone-debug.apk` |
 
-`./gradlew :wear:assembleRelease :phone:assembleRelease` builds the release APKs. They are signed
-with the same key and are not minified.
+The release APKs are minified with R8 and carry a Baseline Profile, a list of the classes and
+methods that Android compiles ahead of time. Both apps, debug and release, are versionCode 2,
+versionName 0.2.0. The build also writes the watch's profile as a separate file,
+`watch/wear/build/outputs/apk/release/baselineProfiles/0/wear-release.dm`, for the install in
+[Watch over Wi-Fi](#watch-over-wi-fi).
+
+R8 renames most classes, so a stack trace from a release build needs that build's mapping file:
+`watch/wear/build/outputs/mapping/release/mapping.txt` for the watch and
+`watch/phone/build/outputs/mapping/release/mapping.txt` for the phone. Keep both next to the APKs
+of each build you publish. To read a trace, run
+`<sdk>/cmdline-tools/latest/bin/retrace mapping.txt trace.txt`.
+
+`./gradlew :wear:assembleDebug :phone:assembleDebug` builds the debug APKs, signed with the same
+key. They are debuggable, and Android runs a debuggable app without ahead-of-time compiled code,
+so judge speed on the release build.
+
+Each watch app build also builds the [watch face](#watch-face) of the same build type and
+bundles it for Watch Face Push. The build gets Google's `validator-push-cli` 1.1.0-alpha01 from
+Google Maven and runs it on the face APK for the package `dev.rmng.watch`. The face then goes in
+as `assets/default_watchface.apk`, and its validation token as `@string/default_wf_token` and the
+manifest meta-data `com.google.android.wearable.marketplace.DEFAULT_WATCHFACE_VALIDATION_TOKEN`.
+If the validator cannot be fetched or run, or the face fails one of its checks, the build still
+succeeds. It logs a warning that starts with `RMNG watch face not bundled` and gives the reason.
+That APK holds no face, and its Settings shows no watch face entry.
 
 ## Install
 
-Install from any computer with `adb`. The steps use the debug APKs. The menu names come from
+Install from any computer with `adb`. The steps use the release APKs. The menu names come from
 the Android developer pages on [developer options](https://developer.android.com/studio/debug/dev-options),
 [adb over Wi-Fi](https://developer.android.com/tools/adb#wireless-adb-android-11) and
 [debugging Wear OS over Wi-Fi](https://developer.android.com/training/wearables/get-started/debug-wifi).
@@ -175,7 +308,7 @@ Menus can differ by device. Install the phone app first.
 7. Install the app:
 
    ```sh
-   adb -s <phone-serial> install -r watch/phone/build/outputs/apk/debug/phone-debug.apk
+   adb -s <phone-serial> install -r watch/phone/build/outputs/apk/release/phone-release.apk
    ```
 
 ### Phone over Wi-Fi
@@ -194,7 +327,7 @@ The phone must be on the same Wi-Fi network as the computer.
 10. Install the app:
 
     ```sh
-    adb -s <phone-serial> install -r watch/phone/build/outputs/apk/debug/phone-debug.apk
+    adb -s <phone-serial> install -r watch/phone/build/outputs/apk/release/phone-release.apk
     ```
 
 ### Watch over Wi-Fi
@@ -216,8 +349,21 @@ isolation keeps them apart. If that happens, connect both to a mobile hotspot.
 12. Install the app:
 
     ```sh
-    adb -s <ip-address>:<connection-port> install -r watch/wear/build/outputs/apk/debug/wear-debug.apk
+    adb -s <ip-address>:<connection-port> install -r watch/wear/build/outputs/apk/release/wear-release.apk
     ```
+
+To have Android compile the watch app with its Baseline Profile during the install, install the
+APK and its `.dm` file together instead. Their file names must match, as they do here:
+
+```sh
+adb -s <ip-address>:<connection-port> install-multiple -r \
+  watch/wear/build/outputs/apk/release/wear-release.apk \
+  watch/wear/build/outputs/apk/release/baselineProfiles/0/wear-release.dm
+```
+
+To check it, run `adb -s <ip-address>:<connection-port> shell dumpsys package dexopt | grep -A 1 dev.rmng.watch`.
+The output should show `[status=speed-profile]`. After a plain `install -r`, Android compiles
+with the profile only when its background optimization runs, which is likely overnight.
 
 Pairing is needed once. Run `adb connect` again each time wireless debugging restarts or the
 watch changes Wi-Fi networks. If the watch does not connect, run `adb kill-server` and then
@@ -226,7 +372,9 @@ watch changes Wi-Fi networks. If the watch does not connect, run `adb kill-serve
 ### Updates and a different key
 
 `install -r` replaces an installed app and keeps its data. With the attention stream on and a
-URL saved, the phone starts the stream again after an update. If `adb` refuses the install because the installed app was signed with
+URL saved, the phone starts the stream again after an update. Release and debug builds have the
+same package name and key, so a release APK installs over a debug one, and the other way, with
+its data kept. If `adb` refuses the install because the installed app was signed with
 another key, remove it first with `adb -s <serial> shell pm uninstall dev.rmng.watch`. That also
 deletes the app's settings.
 
@@ -268,6 +416,7 @@ instead, use Settings at the end of the fleet list. It is there before the first
 | Quick replies | The replies a session offers. Add, edit, move up, delete, or reset to the defaults: "continue", "yes, go ahead", "looks good, commit and push", "stop and summarize". At most 12. |
 | Auto read aloud | Reads new assistant text on an open session or host chat screen. Off by default. |
 | Haptics | On by default. |
+| Watch face | Installs the RMNG watch face bundled in the app and makes it your watch face. See [Install the face from the watch](#install-the-face-from-the-watch). |
 
 The line at the top of Settings shows the path in use, such as `Live via <phone name>`.
 
@@ -286,6 +435,148 @@ Permissions the watch asks for:
   opens. An app that targets API level 37 needs it to reach an address on the local network.
 - **Microphone**, when you tap Speak on a watch that has a speech recognition service. If you
   deny it, Speak uses the system recognizer.
+- **Notifications**, when the first reply you send from the watch reaches a session, for the
+  [Live Update](#live-update-while-the-agent-works). The app first asks "Follow the agent?" with
+  one line on why. Allow opens the system prompt. Not now, or a denial in the system prompt,
+  leaves notifications off, and the app does not ask again. If the system prompt closes with no
+  answer, for example because you opened the app again from the launcher, the question comes
+  back. It waits while Open on phone's dialog shows. The tile's Continue screen asks before it
+  closes, and closes once you answer, there or in the app.
+- **Set the watch face** (`com.google.wear.permission.SET_PUSHED_WATCH_FACE_AS_ACTIVE`), when
+  the watch face entry in Settings installs the face. It is asked once. After a denial, the entry
+  opens the app's page in the system settings.
+
+## Watch face
+
+The RMNG fleet watch face is its own APK, built from [`watch/watchface`](../watch/watchface). It
+is a Watch Face Format version 4 face: resources only, with no code. It needs Wear OS 6 (API
+level 36) or later. Its package is `dev.rmng.watch.watchfacepush.fleet`. Watch Face Push accepts
+only a package named `<app package>.watchfacepush.<name>`, so the same APK can be sideloaded or
+installed by the watch app from its Settings.
+
+The face reads the fleet from the watch app's "RMNG attention" complication. Install the watch
+app first.
+
+### What the face shows
+
+- **Fleet ring.** The bezel holds one segment per state group, sized by its clone count: rose
+  for the clones that need you, blue for working, grey for idle and purple for offline. The ring
+  starts at 12 o'clock. Before the first summary it is one grey segment. It is the
+  complication's weighted elements type, the same ring as the tile's.
+- **Time and date.** The time is large in the middle, with the date above it.
+- **Count.** Under the time, the number of clones that need you, over "need you". It is rose
+  while any clone needs you, white at 0, and "?" before the first summary.
+- **Complications.** Three slots you can change: left (battery by default), right (step count)
+  and bottom. The bottom slot shows RMNG's long text by default: the title of the first clone
+  that needs you, or "Nothing needs you". When RMNG cannot fill it, it shows the next calendar
+  event.
+- **Taps.** A tap on the ring or the count opens the watch app through its `AttentionLauncher`
+  alias, at the first clone that needs you and its waiting session, as the complication's tap
+  does. When no clone needs you, the app opens on the fleet.
+- **Accent.** Snow (the default), Blue or Emerald. It colors the time, the date, the bottom text
+  and the complications.
+- **Always on.** In ambient mode only the ring, as a thin line, and the time, as outlined
+  digits, stay lit. The time moves to the center. In the screenshot tests about 6% of the face
+  is lit, under the 15% that Google's always-on guide allows.
+- **Motion.** When the watch wakes, the ring's segments turn 24 degrees into place as they
+  thicken, the time rises and fills in, and the rest fades in after it. Tilting the wrist shifts
+  the time and date by up to 4 px.
+
+Without the watch app, the ring shows the battery level and the count is empty. If the watch
+does not bind the weighted elements type, the ring shows the working clones out of the live
+ones as one arc instead.
+
+### Build and install the face
+
+1. Build the face:
+
+   ```sh
+   cd watch
+   export JAVA_HOME=/usr/lib/jvm/java-21-openjdk-amd64   # the JDK the builds here used
+   ./gradlew :watchface:assembleDebug
+   ```
+
+   The APK is `watch/watchface/build/outputs/apk/debug/watchface-debug.apk`.
+   `./gradlew :watchface:assembleRelease` builds
+   `watch/watchface/build/outputs/apk/release/watchface-release.apk`. Both builds are minified,
+   so neither holds a dex file. Both are signed with `watch/keystore/watchface.jks`, not the
+   apps' key, as Google's Watch Face Push guide asks. A sideloaded face and a pushed one carry
+   the same key.
+2. Connect to the watch, as in [Watch over Wi-Fi](#watch-over-wi-fi).
+3. Install the face:
+
+   ```sh
+   adb -s <ip-address>:<connection-port> install -r watch/watchface/build/outputs/apk/debug/watchface-debug.apk
+   ```
+
+### Select the face
+
+These steps follow Google's Pixel Watch help page
+[Customize your watch face and background](https://support.google.com/googlepixelwatch/answer/12662644).
+Other watches can differ.
+
+1. Touch and hold the watch face.
+2. Swipe from right to left to **Add new**, and tap it.
+3. Find **RMNG fleet** in the list and tap it.
+4. To change the accent or a complication, touch and hold the face and tap **Edit**.
+
+Where a sideloaded face shows in that list is not checked.
+
+### Install the face from the watch
+
+The watch app carries the face (see [Build](#build)) and installs it with Watch Face Push,
+through `androidx.wear.watchfacepush` 1.0.0. That needs Wear OS 6 (API level 36) or later. On an
+older watch, and in a build without the face, Settings has no watch face entry.
+
+1. On the watch, open Settings at the end of the fleet list.
+2. Scroll to **Watch face** and tap **Install RMNG watch face**.
+3. When the watch asks whether RMNG may change the watch face, allow it.
+
+The entry shows the state of the install:
+
+| Entry | State | A tap |
+| --- | --- | --- |
+| Install RMNG watch face | Not installed, and a slot is free. | Installs the face, then sets it as the watch face. |
+| Installing, Updating or Setting watch face | A call to the watch is running. | Does nothing. |
+| RMNG watch face: Your watch face now | Installed, and it is the watch face. | Checks the watch again. |
+| Use RMNG watch face | Installed, not the watch face, and the app has not set it before. | Sets it as the watch face. |
+| RMNG watch face: Touch and hold your watch face to pick it | Installed, and the app has used its one set. | Checks the watch again. Pick the face as in [Select the face](#select-the-face). |
+| Allow face change | Installed, without the permission to set it. | Shows the permission prompt the first time, then opens the app's page in the system settings. Back in Settings, the face is set once the permission is on. |
+| No watch face slot left | Every slot the watch gives this app holds another face. | Tries again. |
+| Watch face failed | A call failed. The second line gives the reason. | Tries again. |
+
+- **Set once.** Watch Face Push lets an app set its face as the watch face only once. The app
+  remembers that it did. After that, if you change faces, pick RMNG again yourself.
+- **Updates.** When Settings opens, and when the watch app is updated, the app compares the
+  installed face's version code with the bundled one. It replaces an older face in its slot,
+  which keeps the face's own settings, such as the accent. A changed face reaches watches only
+  when `versionCode` in `watch/watchface/build.gradle.kts` goes up. Android sends the update
+  broadcast only to an app that has run since it was installed
+  ([Further explorations with Watch Face Push](https://android-developers.googleblog.com/2025/08/further-explorations-with-watch-face-push.html)).
+- **Slots.** Google documents one slot per app on Wear OS 6, and no number for Wear OS 7. The
+  app reads the free slots from the watch.
+
+### Check the face off the watch
+
+Google publishes two checkers as assets of the
+[google/watchface releases](https://github.com/google/watchface/releases): `wff-validator.jar`
+checks the face XML against the format's schema, and `memory-footprint.jar` checks the APK
+against the memory limits. Both ran here with Java 25.
+
+```sh
+java -jar wff-validator.jar 4 watch/watchface/src/main/res/raw/watchface.xml
+java -jar memory-footprint.jar --watch-face watch/watchface/build/outputs/apk/debug/watchface-debug.apk \
+  --schema-version 4 --ambient-limit-mb 10 --active-limit-mb 100
+```
+
+On 2026-11-30 the face passed both, with a footprint of 2,371,712 bytes in each mode. The Watch
+Face Push validator, `validator-push-cli` 1.1.0-alpha01 from Google Maven, passed all 10 of its
+checks on both APKs with `--package_name=dev.rmng.watch`.
+
+The preview image, `watch/watchface/src/main/res/drawable-nodpi/preview.png`, comes from the wear
+module's screenshot tests, which draw the face from its XML. To redraw it, record the shots:
+`./gradlew :wear:testDebugUnitTest -Proborazzi.test.record=true`. A plain test run fails when the
+image no longer matches the face.
 
 ## How the watch reaches the server
 
@@ -342,6 +633,31 @@ button at the bottom edge. A question gets one key per option, 2 to 4. Anything 
 and 3. When one row cannot give each key 48 dp, the keys sit two by two. Each tap presses that
 key in the session's tmux pane, and the screen confirms it, as in "Pressed 1".
 
+### Moving between sessions
+
+An open session moves to the next or previous session of the same clone, in the order the
+sessions list showed them. The list keeps that order while a session is open. A session that
+starts in the meantime shows up once you go back to the list.
+
+At the newest message, stop, then turn the crown further. A card of the next session rises in
+above the bottom buttons, and its ring fills as you turn. When the ring is full, the watch
+clicks and the next session opens out of the card, at its newest message. At the title,
+turning further up does the same with the previous session, whose card drops in under the
+status line. A turn that runs into the end without the stop only shows the card, its ring at
+most about a third full. A fast spin therefore never leaves the session. One turn moves one
+session at most. A new turn you start while the next session still opens scrolls that session
+once it has opened.
+
+The card shows the session's title, its agent and its place, as in "Next · 3 of 5". With two
+sessions it gives the state instead, as in "Next · Busy · 4 min". The first session has no card
+past its title, and the last none past its newest message. Touch scrolling never moves to
+another session. For TalkBack, the session screen has "Next session" and "Previous session"
+actions.
+
+Back returns to the sessions list on the card of the session that shows, whichever one you
+opened. When the watch reduces motion, the transcript does not lift and the next session fades
+in.
+
 ### When a send fails or times out
 
 - **Sent.** The bubble shows its label. When the server's transcript echoes the message, the
@@ -352,6 +668,46 @@ key in the session's tmux pane, and the screen confirms it, as in "Pressed 1".
   Direct, a call can time out after it connected. The text may already be in the session. If
   its echo arrives, the bubble turns sent. "Send again" sends the text again, so it can arrive
   twice.
+
+### Live Update while the agent works
+
+When a message from the session screen (Speak, a quick reply, More replies, the keyboard) or
+the tile's Continue reaches a session, the watch posts an ongoing notification for that clone
+and asks Android to promote it to a Live Update. Wear OS 7 shows a Live Update's status chip on
+the watch face or in the notification tray, depending on the watch, and Google says Live
+Updates can appear in Pixel Watch 5's At a Glance.
+
+- It shows the clone's title, "Agent working", a progress bar with no end in the working blue,
+  and a timer that counts from the send. A promoted notification's status chip shows the timer.
+- A tap opens the app at that clone, over the fleet, as the complication's tap does. See
+  [Opening at a clone](#the-watch-app).
+- Unpin removes it, and so does a swipe. Either way it stays away until that run ends. A new
+  send while the agent still works does not bring it back. The first send after the run ended
+  starts a new one.
+- Another send to the same clone restarts the timer and the limits below.
+- It ends with the first summary the watch stores after the send that shows the clone in the
+  attention list, idle, offline or gone, or one of its sessions waiting on a new question. The
+  phone's "needs you" notification then takes over. The server shows a working clone as idle
+  only after it has read idle for 60 seconds, so the end comes about a minute after the agent
+  stops, with that notification.
+- For 90 seconds after a send, the clone may still read as it did before your reply. Until a
+  summary shows it working, only a new question, offline or gone end the run in that time.
+  After 90 seconds with no summary that showed it working, the newest summary decides: idle or
+  in the attention list ends it.
+- After 30 minutes with no summary that shows the clone working, it ends, and Android removes
+  the notification at that time also when the app is closed. Each summary that shows the clone
+  working moves that limit to 30 minutes after it, in steps of at least 5 minutes, and only
+  then does the notification update.
+- The watch hears of summaries from its own stream while the app is open, and from the phone's
+  pushes while the phone holds the attention stream. With neither, no summary comes after the
+  send. The run then ends about 90 seconds after the send when the stored summary has the clone
+  idle or needing you, else after 30 minutes. With the app closed, an alarm runs that check.
+  Android may deliver it late, and while the watch sleeps it waits for the next wake.
+- Its channel, "Agent runs", makes no sound and no vibration.
+- When Android does not allow promotion, it posts as a plain ongoing notification. Below API
+  level 36 that is always the case.
+- It never shows for "needs you": Android's Live Update rules list alerts and chat messages as
+  uses to avoid. Messages to the host agent do not start one either.
 
 ### Replying from a notification
 
@@ -379,19 +735,93 @@ message (`next`).
 
 Mark seen and Mute also have 9 seconds. They act on the server and remove the notification.
 
-A tap on the notification opens the server URL, the web app, and leaves the notification. It
-goes when the clone leaves the attention list, for example once you open the clone in the web
-app. A swipe or Clear all removes it, and the phone does not post that clone
+The first reply choice is Mark seen, because a Pixel Watch double pinch sends the first Smart Reply
+of an alerting notification. Picking it, or replying "mark seen" in any case, works as the Mark
+seen action and sends no text to the clone.
+
+Open on watch shows only on the watch. Like every bridged action it runs on the phone, which
+sends `rmng-watch://clone/<clone id>` to the connected watches as a remote intent through
+`RemoteActivityHelper`. The watch app's main activity has an intent filter for that link. If no
+watch is connected, a watch reports a failure, or 9 seconds pass, the notification adds "Not
+opened on the watch: <reason>".
+
+A tap on the notification opens that clone in the web app, at `<Server URL>/?clone=<id>` as Open
+on phone does, and leaves the notification. Like Open on phone, it also switches the clone on
+every open desk. With no server URL set, the tap opens the phone app. The notification goes when
+the clone leaves the attention list, for example once you open the clone in the web app. A swipe or Clear all removes it, and the phone does not post that clone
 again until it raises a new attention event. When the stream reconnects, the phone posts up to 6
 clones that need you, have no notification and were not dismissed. It skips a clone that stops
 needing you before its turn. Only the first one posted makes a sound.
+
+## Double pinch
+
+On Wear OS 7 (API level 37) and later, the watch app takes the double pinch, the one-handed
+primary gesture of Pixel Watch. Each screen gives it to one element at a time, and a tap or a
+crown turn does the same thing. Below API level 37 the app takes no gesture. A wrist turn stays
+the system's back, and on the voice screen it cancels, as back does.
+
+| Screen | What a double pinch does |
+| --- | --- |
+| Fleet | Opens the clone the "need you" count leads with, from its card. |
+| Clone | Presses Sessions while one of the clone's sessions waits. |
+| Sessions | Opens the first waiting session. |
+| Session | When you have scrolled up, goes to the newest message. At the newest message, presses Speak. |
+| Voice | Presses Send now once words show. After a miss, presses Try again. |
+
+On the fleet and the sessions list, the card may stand low on the round screen, or out of view.
+The first pinch then brings it to the middle of the screen, and the next one opens it. On the
+41 mm watch the fleet's first card can start low.
+
+A clone or a session takes no pinch while it opens or closes, also when it fades in or out
+instead of growing from its card. A pinch aimed at the screen coming into view does nothing.
+
+A reply is a raise of the wrist, a pinch for Speak, your words and a pinch to send. If you had
+scrolled up, one more pinch comes first. A pinch never:
+
+- answers a waiting session. Its question or permission prompt takes a tap on a number key,
+  and the voice screen over a waiting session takes no pinch either.
+- presses Esc, "Interrupt and speak", a quick reply, Retry or "Send again".
+- acts on the voice screen that "Interrupt and speak" opened.
+
+The app shows where a pinch will act. On a button or a card, a pinching hand stands in for its
+label or icon for a moment. For a list, a bubble with the hand shows beside the scroll bar at
+3 o'clock. The system decides when hints play: on Pixel Watch, see Settings > Gestures > Hand
+gestures > Gesture hints. With reduced motion, the hand swaps in and out without its pop.
+
+The system sends no gestures with the screen off. While the screen is dimmed in ambient mode,
+the app takes none either: the dimmed screen shows no hint, so you cannot see what a pinch
+would do. A hint that plays as you lower your wrist stops at once. Raise your wrist, and the
+pinch works again.
+
+### Check the double pinch on the watch
+
+1. Check that the watch reports API level 37 or later: `adb shell getprop ro.build.version.sdk`.
+2. If the watch is off your wrist or on its charger, keep gestures on:
+   `adb shell cmd IWearGestureService override-constraints offbody-state`.
+3. List the gesture names: `adb shell cmd IWearGestureService get-supported-actions -readable`.
+   The steps below use `DoublePinch`, the `PrimaryAction` under `local`.
+4. Wake the screen with `adb shell input keyevent KEYCODE_WAKEUP`. Open a session that is not
+   waiting, at its newest message.
+5. Check the subscription: `adb shell cmd IWearGestureService get-active-gestures -readable`. It
+   lists `DoublePinch` while a screen offers a pinch. An empty list means the app holds none,
+   or its window lost focus.
+6. Send a pinch: `adb shell cmd IWearGestureService gesture DoublePinch`. The voice screen
+   opens, if the app has the microphone. Say something, then send the same command again. The
+   words go out.
+7. Repeat on the fleet, a clone with a waiting session, and a sessions list.
+8. When you are done, run `adb shell cmd IWearGestureService override-constraints reset`.
+
+To see the hints again, clear the hint history. On an emulator or a userdebug build, run
+`adb shell cmd IWearGestureService hint clear dev.rmng.watch`. A retail watch blocks that
+command, so clear the app's data with `adb shell pm clear dev.rmng.watch`. That also clears the
+app's settings.
 
 ## Limits
 
 ### Background rules
 
 The watch app holds no connection in the background. It holds the summary stream while it is
-open, and asks for Wi-Fi only then. The tile, the complication and the notifications depend on
+open, and asks for Wi-Fi only then and while the Continue screen shows. The tile, the complication and the notifications depend on
 the phone.
 
 The phone holds the attention stream in a foreground service, with an ongoing "Holding the
@@ -425,18 +855,103 @@ screenshot tests on that machine. These are unchecked:
 - **The relay.** The two apps never ran together over the Data Layer. The size and time limits
   of a Data Layer request are not measured.
 - **Notifications on the watch.** Whether they show there, Reply by voice from the watch, and
-  whether a dismissal on the watch reaches the phone.
-- **Voice and sound.** The microphone prompt, the in-app recognizer and its fallbacks, the timing
-  of the read aloud highlight, and the haptics.
+  whether a dismissal on the watch reaches the phone. Also the inline Reply, Open on watch, and
+  which reply a double pinch sends: the Mark seen choice, or a reply the watch generated, since
+  Reply also allows generated replies.
+- **Voice and sound.** The microphone prompt, the in-app recognizer and its fallbacks, and the
+  timing of the read aloud highlight.
+- **Haptics.** Which vibration primitives Pixel Watch 5 supports, so which pattern each haptic
+  plays there (the `RmngHaptics` log line says), and how each one feels on the wrist. Whether the
+  fleet haptics come too often on a busy fleet. Whether the system's crown haptics, which the
+  zoom steps use, feel like detents on the screenshot. The tests only record what the app hands
+  the vibrator.
+- **Crown.** No real crown has turned the app. Unchecked: the move to the next or previous
+  session (the stop at the end, the ring filling, the click as the session opens, one session
+  per turn, and a fast spin that only shows the card), the tick as each card passes the middle
+  of the screen on API level 36 and later, the bump at a list's end, and how lists and
+  transcripts glide under the crown while new rows arrive. The tests fling the crown with test
+  values for its speed limits, not a watch's. Also unchecked: how TalkBack offers the session
+  screen's "Next session" and "Previous session" actions.
 - **Network.** The Wi-Fi request, the local network prompt, and whether that permission covers
   Tailscale's 100.x addresses.
 - **Phone service.** The start as `connectedDevice` at boot, the restart after an update,
   switching the service type while in the background, and the 6 hour stop.
-- **Watch screens.** The tile and the complication on a real watch face. On a watch with API
-  level 34 or 35, whether a swipe to close a clone or a session closes only that screen. For a
-  clone, it may close the app instead.
+- **Watch screens.** The tile and the complication on a real watch face, and which faces accept
+  the weighted elements and long text types. On a watch with API level 34 or 35, whether a swipe
+  to close a clone or a session closes only that screen. For a clone, it may close the app
+  instead.
+- **A question's place.** Whether a waiting session's question lands at the top of the screen
+  on the watch: opened from its card, opened on its own when a clone has one waiting session,
+  reached by the crown from another session, opened before its transcript has loaded, and
+  arriving while the screen is dimmed. The tests check the order of the scrolls only in
+  Robolectric, whose frame timing differs from a watch's.
+- **Tile on the watch.** Whether the watch's tile renderer counts the age line up between
+  updates, and whether Continue starts its screen from the tile with its key, so the countdown
+  runs. The tests use the renderer library, not the watch's own. Also unchecked: that a second
+  Continue reaches an earlier Continue screen still in the background through `onNewIntent`,
+  also after the app's process ended. To try it, tap Continue, press the side button during the
+  countdown, then tap Continue for another clone.
+- **Opening at a clone.** The tests start the activity in Robolectric, which does not run
+  Android's task rules. Unchecked: that each surface's tap, the face's alias, the phone's remote
+  intent, Continue's Open and a Live Update's tap all reach the one running app through
+  `onNewIntent`, with one RMNG entry in Recents, also when the alias started the task. Also how
+  the clone's grow out of its card looks under the system's own animation as the app comes
+  forward. The app is `singleTask`, so a link, or a launch from the launcher, is expected to
+  close a system keyboard or permission prompt the app had open. A notification prompt closed
+  that way gives no answer, so "Follow the agent?" should show again. That is unchecked too.
+- **Phone widget.** The widget on a launcher, its preview in the widget picker, and its sizes on
+  a real home screen grid. The tests draw it from Glance's RemoteViews on Robolectric, in that
+  machine's font. A launcher's font can be wider, so the widget leaves 15 percent spare width for
+  the text outside the ring.
+- **Trusted watch face.** Whether the complication's `SAFE_WATCH_FACES` entry for
+  `dev.rmng.watch.watchfacepush.fleet` lets the RMNG watch face fill its slot when it first shows.
+- **Watch Face Push.** Installing the face, the permission prompt, setting the face, the slot
+  count on Wear OS 7 and the update after an app update have not run on a watch. Also unchecked:
+  whether a watch installs the bundled face on its own when the app comes from `adb`, and what
+  an install does when the same face was sideloaded with `adb` first. If it fails, remove the
+  sideloaded face with `adb uninstall dev.rmng.watch.watchfacepush.fleet` and tap the entry again.
+- **Watch face.** The face has not rendered on a watch or an emulator. The screenshot tests draw
+  it with their own reading of the format. Unchecked: whether the watch binds weighted elements
+  as the ring's default type (the format's schema allows it, and its reference page does not
+  list it), whether the ring and count fill without a permission prompt, and how the watch draws
+  the ring's tap band, the outlined digits, the transitions and the tilt shift.
+- **Always on.** Ambient mode has run only against a fake ambient manager in Robolectric.
+  Unchecked on a watch: that Wear OS 7 reports ambient mode and its about once a minute tick
+  through `rememberAmbientModeManager`, whether Pixel Watch 5 asks for burn-in protection, how
+  the dimmed screens look at ambient brightness, and the battery cost. The share of the screen
+  that the dimmed screens light, 14.4% at most, was measured on the test renderer's pixels. The
+  app draws the same dimmed form when the display reports low-bit ambient: anti-aliasing stays
+  on.
+- **Live Update.** Whether Pixel Watch 5 allows promotion (`canPostPromotedNotifications`),
+  where the status chip shows, whether it reaches At a Glance (Google documents no rule for a
+  sideloaded app), and whether it keeps the app on screen instead of the watch face. Also how
+  late Android delivers the 90 second alarm and the 30 minute timeout with the app closed,
+  whether a timeout sends the delete intent (the watch then treats it as a swipe), how Wear
+  shows Unpin, and the permission prompt. Robolectric ran Android's own promotion check on the
+  built notification at API level 37. Also unchecked: that a Continue screen left in the
+  background closes when you answer the question in the app.
+- **Double pinch.** No gesture has reached the app on a watch. Unchecked: that each screen's
+  subscription reaches the system, the hints and their pace, the click, and Speak's ripple on
+  a pinch. Also unchecked: that the subscription goes as the screen dims, and comes back on
+  wake. Robolectric dispatches no gestures, so the tests run the registered action directly.
+- **Open on phone.** No remote launch has run from a watch. Unchecked: that the phone's
+  browser opens the page, also on a locked phone, and what the watch reports when the phone has
+  no browser: a failure, or a success with nothing opened. Also unchecked: the reachability
+  status the Pixel Watch 5 reports, and how fast it changes when the phone goes out of range.
+- **The release build.** R8 has passed only build-time checks: no missing keep rules, and the
+  serializers and exception names kept in `mapping.txt`. The phone's `proguard-rules.pro` also
+  keeps the constructors WorkManager calls by reflection, for its Room database and its input
+  merger. The libraries' own rules keep those classes but not their constructors. The phone
+  release has not been started on a phone. Something else a library reaches by reflection could
+  still fail at run time. The release build bundles no Roboto Flex, so its text depends on the
+  watch's system font. No one has measured its frame times on a watch (`dumpsys gfxinfo`), or
+  checked that installing it with its `.dm` file gives `[status=speed-profile]`.
 
 ### Other limits
+
+- **Always on needs wear-sdk.** The dimmed form depends on the watch's wear-sdk library, which the
+  manifest does not require. On a watch without it the app does not learn of ambient mode. The
+  Continue screen from the tile has no dimmed form of its own.
 
 - **Relay replies under 90,000 bytes.** A larger relayed reply arrives without its body. A call
   that needs the body fails with "The reply to <path> was too large for the phone relay".
@@ -450,5 +965,12 @@ screenshot tests on that machine. These are unchecked:
 - **No sound and no microphone into the clone.** The watch does not play the clone's sound. Speech
   becomes text before it is sent.
 - **Watch list on the phone.** It shows connected watches, not whether RMNG is installed on them.
+- **Widget updates.** A new count of clones that need you reaches the widget at once. Any other
+  change waits for the end of the minute after the widget's last update, and only the newest
+  change of that minute shows. That wait ends with the attention stream. The widget also redraws
+  once an hour, which keeps the day in its time line right.
+- **Widget preview.** On Android 15 and later the widget picker shows the widget drawn on a sample
+  fleet. The app sets that preview when it opens, once per preview version, because Android limits
+  how often an app may set it. Earlier Android shows a fixed picture of the 2 by 2 widget.
 - **Short attention while disconnected.** A clone that needed you and stopped needing you while
   the phone was disconnected is never notified.

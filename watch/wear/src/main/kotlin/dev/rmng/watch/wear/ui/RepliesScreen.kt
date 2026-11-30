@@ -17,6 +17,7 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
@@ -36,8 +37,11 @@ import androidx.wear.compose.material3.SwitchButtonDefaults
 import androidx.wear.compose.material3.Text
 import androidx.wear.compose.material3.lazy.rememberTransformationSpec
 import androidx.wear.compose.material3.lazy.transformedHeight
-import dev.rmng.watch.wear.ui.motion.Haptic
+import dev.rmng.watch.wear.io.Haptic
+import dev.rmng.watch.wear.ui.motion.LocalAmbient
 import dev.rmng.watch.wear.ui.motion.LocalMotion
+import dev.rmng.watch.wear.ui.motion.border
+import dev.rmng.watch.wear.ui.motion.colors
 import dev.rmng.watch.wear.ui.motion.Motion
 import dev.rmng.watch.wear.ui.motion.PressHaptic
 import dev.rmng.watch.wear.ui.motion.SwipeAway
@@ -61,6 +65,7 @@ fun ReplySheet(
     modifier: Modifier = Modifier,
 ) {
     val motion = LocalMotion.current
+    val ambient = LocalAmbient.current
     var now by rememberSaveable { mutableStateOf(false) }
     val open = remember { Animatable(0f) }
     val scope = rememberCoroutineScope()
@@ -92,9 +97,15 @@ fun ReplySheet(
                 .background(RmngColors.Bg)
                 .pointerInput(Unit) { awaitPointerEventScope { while (true) awaitPointerEvent() } },
         ) {
-            ScreenScaffold(scrollState = state) { padding ->
+            ScreenScaffold(scrollState = state, scrollIndicator = { ListScrollIndicator(state) }) { padding ->
                 val side = rowSide()
-                TransformingLazyColumn(state = state, contentPadding = PaddingValues(start = side, end = side, top = padding.calculateTopPadding() + 4.dp, bottom = padding.calculateBottomPadding() + 12.dp)) {
+                val crown = rememberCardCrown(state)
+                TransformingLazyColumn(
+                    state = state,
+                    modifier = crown.modifier,
+                    contentPadding = PaddingValues(start = side, end = side, top = padding.calculateTopPadding() + 4.dp, bottom = padding.calculateBottomPadding() + 12.dp),
+                    rotaryScrollableBehavior = crown.behavior,
+                ) {
                     item(key = "title") {
                         Text(
                             "Quick reply",
@@ -111,13 +122,13 @@ fun ReplySheet(
                             modifier = Modifier.transformedHeight(this, spec).fillMaxWidth(),
                             transformation = SurfaceTransformation(spec),
                             colors = SwitchButtonDefaults.switchButtonColors(
-                                checkedContainerColor = RmngColors.AttnDeep,
+                                checkedContainerColor = if (ambient.active) Color.Transparent else RmngColors.AttnDeep,
                                 checkedContentColor = RmngColors.OnAttnDeep,
                                 checkedSecondaryContentColor = RmngColors.AttnTx,
                                 checkedThumbColor = RmngColors.OnAttnDeep,
                                 checkedTrackColor = RmngColors.Attn,
                                 checkedThumbIconColor = RmngColors.Attn,
-                                uncheckedContainerColor = RmngColors.SurfaceLow,
+                                uncheckedContainerColor = if (ambient.active) Color.Transparent else RmngColors.SurfaceLow,
                             ),
                             label = { Text("Interrupt") },
                             secondaryLabel = { Text(if (now) "stops the turn first" else "after the turn") },
@@ -148,7 +159,8 @@ fun ReplySheet(
                                     alpha = if (flying) 0f else local
                                 },
                             transformation = SurfaceTransformation(spec),
-                            colors = ButtonDefaults.filledTonalButtonColors(containerColor = RmngColors.Surface, contentColor = RmngColors.OnSurface),
+                            colors = ambient.colors(ButtonDefaults.filledTonalButtonColors(containerColor = RmngColors.Surface, contentColor = RmngColors.OnSurface)),
+                            border = ambient.border(RmngColors.Surface),
                             label = { Text(reply, maxLines = 3, overflow = TextOverflow.Ellipsis) },
                         )
                     }

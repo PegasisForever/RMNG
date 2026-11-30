@@ -1,0 +1,403 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  The RMNG fleet face, Watch Face Format 4, drawn on a 450 px canvas.
+
+  Colors are the watch app's tokens (watch/design/TOKENS.md): track #1A1A1A, surface-low #262626,
+  on-surface #F1F1F1, on-surface-var #C6C6C6, attn-hi #FB7185, attn-tx #FDA4AF. The ring's
+  state colors come from the complication data.
+
+  Slots 0 and 1 are hidden pipes to the RMNG app's AttentionComplicationService: the fleet ring
+  (WEIGHTED_ELEMENTS) and the needs-you count (SHORT_TEXT). Slots 2 to 4 are the user's.
+  No two slots' bounding areas overlap, so each tap has one owner. A tap on the ring or the
+  count opens the app through the AttentionLauncher alias, and the complication's own tap
+  action opens the same clone.
+
+  Ambient: only the ring, as a 3 px line, and the time, as outlined digits, stay lit. Every
+  Variant animates the change in both directions. Waking, the ring's segments wind 24 degrees
+  into place as they thicken, the time rises and fills, and the details fade in after it.
+-->
+<WatchFace width="450" height="450" clipShape="CIRCLE">
+  <Metadata key="CLOCK_TYPE" value="DIGITAL" />
+  <Metadata key="PREVIEW_TIME" value="10:08:32" />
+
+  <UserConfigurations>
+    <!-- Each option: the time's color, then the color of the date, labels and icons. -->
+    <ColorConfiguration id="accent" displayName="accent_label" defaultValue="snow">
+      <ColorOption id="snow" displayName="accent_snow" colors="#FFF1F1F1 #FFC6C6C6" />
+      <ColorOption id="blue" displayName="accent_blue" colors="#FFDBEAFE #FF93C5FD" />
+      <ColorOption id="emerald" displayName="accent_emerald" colors="#FFD1FAE5 #FF6EE7B7" />
+    </ColorConfiguration>
+  </UserConfigurations>
+
+  <Scene backgroundColor="#FF000000">
+
+    <!-- The fleet ring at the bezel: radius 205, a 16 px track under 12 px segments. -->
+    <ComplicationSlot slotId="0" name="fleet_ring" x="0" y="0" width="450" height="450"
+        supportedTypes="WEIGHTED_ELEMENTS RANGED_VALUE" isCustomizable="FALSE">
+      <!-- RANGED_VALUE from the same provider if the runtime will not bind WEIGHTED_ELEMENTS
+           as a default type (the reference page lists it for no provider type), then the
+           battery. -->
+      <DefaultProviderPolicy
+          primaryProvider="dev.rmng.watch/dev.rmng.watch.wear.complication.AttentionComplicationService"
+          primaryProviderType="WEIGHTED_ELEMENTS"
+          secondaryProvider="dev.rmng.watch/dev.rmng.watch.wear.complication.AttentionComplicationService"
+          secondaryProviderType="RANGED_VALUE"
+          defaultSystemProvider="WATCH_BATTERY"
+          defaultSystemProviderType="RANGED_VALUE" />
+      <!-- The band from radius 175 to 215 holds the ring and is its tap target. 359.9, not 360:
+           Android's Path.arcTo takes a sweep mod 360, so a full turn can come out empty. -->
+      <BoundingArc centerX="225" centerY="225" width="430" height="430" thickness="40"
+          startAngle="0" endAngle="359.9" />
+
+      <!-- One segment per state group, 6 degrees apart. The 6 degree gap at 12 o'clock
+           marks where the ring starts. -->
+      <Complication type="WEIGHTED_ELEMENTS">
+        <PartDraw name="ring_track" x="0" y="0" width="450" height="450">
+          <Variant mode="AMBIENT" target="alpha" value="0" duration="0.5" interpolation="EASE_IN" />
+          <Arc centerX="225" centerY="225" width="410" height="410" startAngle="0" endAngle="359.9">
+            <Stroke color="#FF1A1A1A" thickness="16" />
+          </Arc>
+        </PartDraw>
+        <PartDraw name="ring_segments" x="0" y="0" width="450" height="450" pivotX="0.5" pivotY="0.5">
+          <Variant mode="AMBIENT" target="alpha" value="0" duration="0.6" interpolation="EASE_IN" />
+          <Variant mode="AMBIENT" target="angle" value="-24" duration="0.8" interpolation="CUBIC_BEZIER"
+              controls="0.05 0.7 0.1 1.0" />
+          <Launch target="dev.rmng.watch/dev.rmng.watch.wear.AttentionLauncher" />
+          <Arc centerX="225" centerY="225" width="410" height="410" startAngle="3" endAngle="357">
+            <WeightedStroke colors="[COMPLICATION.WEIGHTED_ELEMENTS_COLORS]"
+                weights="[COMPLICATION.WEIGHTED_ELEMENTS_WEIGHTS]"
+                thickness="12" cap="ROUND" discreteGap="6" interpolate="false" />
+          </Arc>
+        </PartDraw>
+        <PartDraw name="ring_ambient" x="0" y="0" width="450" height="450" alpha="0">
+          <Variant mode="AMBIENT" target="alpha" value="255" startOffset="0.2" duration="0.6"
+              interpolation="EASE_OUT" />
+          <Arc centerX="225" centerY="225" width="410" height="410" startAngle="3" endAngle="357">
+            <WeightedStroke colors="[COMPLICATION.WEIGHTED_ELEMENTS_COLORS]"
+                weights="[COMPLICATION.WEIGHTED_ELEMENTS_WEIGHTS]"
+                thickness="3" cap="ROUND" discreteGap="6" interpolate="false" />
+          </Arc>
+        </PartDraw>
+      </Complication>
+
+      <!-- The fallback: working clones out of the live ones from RMNG, or the battery. -->
+      <Complication type="RANGED_VALUE">
+        <PartDraw name="ranged_track" x="0" y="0" width="450" height="450">
+          <Variant mode="AMBIENT" target="alpha" value="0" duration="0.5" interpolation="EASE_IN" />
+          <Arc centerX="225" centerY="225" width="410" height="410" startAngle="0" endAngle="359.9">
+            <Stroke color="#FF1A1A1A" thickness="16" />
+          </Arc>
+        </PartDraw>
+        <PartDraw name="ranged_value" x="0" y="0" width="450" height="450" pivotX="0.5" pivotY="0.5">
+          <Variant mode="AMBIENT" target="alpha" value="0" duration="0.6" interpolation="EASE_IN" />
+          <Variant mode="AMBIENT" target="angle" value="-24" duration="0.8" interpolation="CUBIC_BEZIER"
+              controls="0.05 0.7 0.1 1.0" />
+          <Launch target="dev.rmng.watch/dev.rmng.watch.wear.AttentionLauncher" />
+          <Arc centerX="225" centerY="225" width="410" height="410" startAngle="0" endAngle="0">
+            <Transform target="endAngle"
+                value="359.9 * clamp(([COMPLICATION.RANGED_VALUE_VALUE] - [COMPLICATION.RANGED_VALUE_MIN]) / ([COMPLICATION.RANGED_VALUE_MAX] - [COMPLICATION.RANGED_VALUE_MIN]), 0, 1)" />
+            <Stroke color="[CONFIGURATION.accent.0]" thickness="12" cap="ROUND" />
+          </Arc>
+        </PartDraw>
+        <PartDraw name="ranged_ambient" x="0" y="0" width="450" height="450" alpha="0">
+          <Variant mode="AMBIENT" target="alpha" value="255" startOffset="0.2" duration="0.6"
+              interpolation="EASE_OUT" />
+          <Arc centerX="225" centerY="225" width="410" height="410" startAngle="0" endAngle="0">
+            <Transform target="endAngle"
+                value="359.9 * clamp(([COMPLICATION.RANGED_VALUE_VALUE] - [COMPLICATION.RANGED_VALUE_MIN]) / ([COMPLICATION.RANGED_VALUE_MAX] - [COMPLICATION.RANGED_VALUE_MIN]), 0, 1)" />
+            <Stroke color="[CONFIGURATION.accent.1]" thickness="3" cap="ROUND" />
+          </Arc>
+        </PartDraw>
+      </Complication>
+    </ComplicationSlot>
+
+    <!-- The date and the time. In ambient the pair glides 49 px down to the face's center,
+         the date fades and the digits hollow out to an outline. The Gyro shifts them up to
+         4 px against the fixed ring as the wrist tilts. -->
+    <Group name="clock" x="0" y="0" width="450" height="450">
+      <Variant mode="AMBIENT" target="y" value="49" duration="0.9" interpolation="CUBIC_BEZIER"
+          controls="0.2 0.0 0.0 1.0" />
+      <Gyro x="4 * clamp([ACCELEROMETER_ANGLE_X], -30, 30) / 30"
+          y="4 * clamp([ACCELEROMETER_ANGLE_Y], -30, 30) / 30" />
+      <PartText name="date" x="125" y="78" width="200" height="32">
+        <Variant mode="AMBIENT" target="alpha" value="0" startOffset="0.2" duration="0.5"
+            interpolation="EASE_OUT" />
+        <Text align="CENTER">
+          <Font family="SYNC_TO_DEVICE" size="26" weight="MEDIUM" color="[CONFIGURATION.accent.1]">
+            <Template>%s<Parameter expression="icuBestText(&quot;EEE MMM d&quot;)" /></Template>
+          </Font>
+        </Text>
+      </PartText>
+      <PartText name="time" x="25" y="108" width="400" height="136">
+        <Variant mode="AMBIENT" target="alpha" value="0" startOffset="0.3" duration="0.5"
+            interpolation="EASE_IN_OUT" />
+        <Text align="CENTER">
+          <Font family="SYNC_TO_DEVICE" size="120" weight="SEMI_BOLD" color="[CONFIGURATION.accent.0]">
+            <Template>%s:%s<Parameter expression="[IS_24_HOUR_MODE] ? [HOUR_0_23_Z] : [HOUR_1_12]" /><Parameter expression="[MINUTE_Z]" /></Template>
+          </Font>
+        </Text>
+      </PartText>
+      <!-- A black fill inside the outline keeps the inside of each digit dark. -->
+      <PartText name="time_ambient" x="25" y="108" width="400" height="136" alpha="0">
+        <Variant mode="AMBIENT" target="alpha" value="255" startOffset="0.3" duration="0.5"
+            interpolation="EASE_IN_OUT" />
+        <Text align="CENTER">
+          <Font family="SYNC_TO_DEVICE" size="120" weight="SEMI_BOLD" color="#FF000000">
+            <Outline color="[CONFIGURATION.accent.1]" width="4">
+              <Template>%s:%s<Parameter expression="[IS_24_HOUR_MODE] ? [HOUR_0_23_Z] : [HOUR_1_12]" /><Parameter expression="[MINUTE_Z]" /></Template>
+            </Outline>
+          </Font>
+        </Text>
+      </PartText>
+    </Group>
+
+    <!-- The needs-you count under the time, rose while any clone needs you, as the tile. -->
+    <ComplicationSlot slotId="1" name="needs_you" x="150" y="222" width="150" height="104"
+        supportedTypes="SHORT_TEXT" isCustomizable="FALSE">
+      <Variant mode="AMBIENT" target="alpha" value="0" startOffset="0.3" duration="0.5"
+          interpolation="EASE_OUT" />
+      <DefaultProviderPolicy
+          primaryProvider="dev.rmng.watch/dev.rmng.watch.wear.complication.AttentionComplicationService"
+          primaryProviderType="SHORT_TEXT"
+          defaultSystemProvider="EMPTY"
+          defaultSystemProviderType="EMPTY" />
+      <BoundingBox x="0" y="0" width="150" height="104" />
+      <Complication type="SHORT_TEXT">
+        <Condition>
+          <Expressions>
+            <Expression name="calm"><![CDATA[[COMPLICATION.TEXT] == "0" || [COMPLICATION.TEXT] == "?"]]></Expression>
+          </Expressions>
+          <Compare expression="calm">
+            <PartText name="count_calm" x="0" y="0" width="150" height="72">
+              <Launch target="dev.rmng.watch/dev.rmng.watch.wear.AttentionLauncher" />
+              <Text align="CENTER">
+                <Font family="SYNC_TO_DEVICE" size="64" weight="BOLD" color="#FFF1F1F1">
+                  <Template>%s<Parameter expression="[COMPLICATION.TEXT]" /></Template>
+                </Font>
+              </Text>
+            </PartText>
+            <PartText name="label_calm" x="0" y="70" width="150" height="32">
+              <Text align="CENTER">
+                <Font family="SYNC_TO_DEVICE" size="26" weight="MEDIUM" color="#FFC6C6C6">need you</Font>
+              </Text>
+            </PartText>
+          </Compare>
+          <Default>
+            <PartText name="count_need" x="0" y="0" width="150" height="72">
+              <Launch target="dev.rmng.watch/dev.rmng.watch.wear.AttentionLauncher" />
+              <Text align="CENTER">
+                <Font family="SYNC_TO_DEVICE" size="64" weight="BOLD" color="#FFFB7185">
+                  <Template>%s<Parameter expression="[COMPLICATION.TEXT]" /></Template>
+                </Font>
+              </Text>
+            </PartText>
+            <PartText name="label_need" x="0" y="70" width="150" height="32">
+              <Text align="CENTER">
+                <Font family="SYNC_TO_DEVICE" size="26" weight="MEDIUM" color="#FFFDA4AF">need you</Font>
+              </Text>
+            </PartText>
+          </Default>
+        </Condition>
+      </Complication>
+    </ComplicationSlot>
+
+    <!-- Left: the battery by default. -->
+    <ComplicationSlot slotId="2" name="left" displayName="slot_left" x="70" y="234" width="72" height="72"
+        supportedTypes="RANGED_VALUE GOAL_PROGRESS SHORT_TEXT MONOCHROMATIC_IMAGE">
+      <Variant mode="AMBIENT" target="alpha" value="0" startOffset="0.35" duration="0.5"
+          interpolation="EASE_OUT" />
+      <DefaultProviderPolicy defaultSystemProvider="WATCH_BATTERY" defaultSystemProviderType="RANGED_VALUE" />
+      <BoundingOval x="0" y="0" width="72" height="72" />
+      <Complication type="RANGED_VALUE">
+        <PartDraw x="0" y="0" width="72" height="72">
+          <Arc centerX="36" centerY="36" width="66" height="66" startAngle="0" endAngle="359.9">
+            <Stroke color="#FF262626" thickness="5" />
+          </Arc>
+        </PartDraw>
+        <PartDraw x="0" y="0" width="72" height="72">
+          <Arc centerX="36" centerY="36" width="66" height="66" startAngle="0" endAngle="0">
+            <Transform target="endAngle"
+                value="359.9 * clamp(([COMPLICATION.RANGED_VALUE_VALUE] - [COMPLICATION.RANGED_VALUE_MIN]) / ([COMPLICATION.RANGED_VALUE_MAX] - [COMPLICATION.RANGED_VALUE_MIN]), 0, 1)" />
+            <Stroke color="[CONFIGURATION.accent.0]" thickness="5" cap="ROUND" />
+          </Arc>
+        </PartDraw>
+        <PartImage x="26" y="12" width="20" height="20" tintColor="[CONFIGURATION.accent.1]">
+          <Image resource="[COMPLICATION.MONOCHROMATIC_IMAGE]" />
+        </PartImage>
+        <PartText x="6" y="32" width="60" height="28">
+          <Text align="CENTER" ellipsis="TRUE">
+            <Font family="SYNC_TO_DEVICE" size="20" weight="SEMI_BOLD" color="#FFF1F1F1">
+              <Template>%s<Parameter expression="[COMPLICATION.TEXT]" /></Template>
+            </Font>
+          </Text>
+        </PartText>
+      </Complication>
+      <Complication type="GOAL_PROGRESS">
+        <PartDraw x="0" y="0" width="72" height="72">
+          <Arc centerX="36" centerY="36" width="66" height="66" startAngle="0" endAngle="359.9">
+            <Stroke color="#FF262626" thickness="5" />
+          </Arc>
+        </PartDraw>
+        <PartDraw x="0" y="0" width="72" height="72">
+          <Arc centerX="36" centerY="36" width="66" height="66" startAngle="0" endAngle="0">
+            <Transform target="endAngle"
+                value="359.9 * clamp([COMPLICATION.GOAL_PROGRESS_VALUE] / [COMPLICATION.GOAL_PROGRESS_TARGET_VALUE], 0, 1)" />
+            <Stroke color="[CONFIGURATION.accent.0]" thickness="5" cap="ROUND" />
+          </Arc>
+        </PartDraw>
+        <PartImage x="26" y="12" width="20" height="20" tintColor="[CONFIGURATION.accent.1]">
+          <Image resource="[COMPLICATION.MONOCHROMATIC_IMAGE]" />
+        </PartImage>
+        <PartText x="6" y="32" width="60" height="28">
+          <Text align="CENTER" ellipsis="TRUE">
+            <Font family="SYNC_TO_DEVICE" size="20" weight="SEMI_BOLD" color="#FFF1F1F1">
+              <Template>%s<Parameter expression="[COMPLICATION.TEXT]" /></Template>
+            </Font>
+          </Text>
+        </PartText>
+      </Complication>
+      <Complication type="SHORT_TEXT">
+        <PartDraw x="0" y="0" width="72" height="72">
+          <Ellipse x="0" y="0" width="72" height="72">
+            <Fill color="#FF1A1A1A" />
+          </Ellipse>
+        </PartDraw>
+        <PartImage x="26" y="12" width="20" height="20" tintColor="[CONFIGURATION.accent.1]">
+          <Image resource="[COMPLICATION.MONOCHROMATIC_IMAGE]" />
+        </PartImage>
+        <PartText x="6" y="32" width="60" height="28">
+          <Text align="CENTER" ellipsis="TRUE">
+            <Font family="SYNC_TO_DEVICE" size="20" weight="SEMI_BOLD" color="#FFF1F1F1">
+              <Template>%s<Parameter expression="[COMPLICATION.TEXT]" /></Template>
+            </Font>
+          </Text>
+        </PartText>
+      </Complication>
+      <Complication type="MONOCHROMATIC_IMAGE">
+        <PartDraw x="0" y="0" width="72" height="72">
+          <Ellipse x="0" y="0" width="72" height="72">
+            <Fill color="#FF1A1A1A" />
+          </Ellipse>
+        </PartDraw>
+        <PartImage x="20" y="20" width="32" height="32" tintColor="[CONFIGURATION.accent.0]">
+          <Image resource="[COMPLICATION.MONOCHROMATIC_IMAGE]" />
+        </PartImage>
+      </Complication>
+    </ComplicationSlot>
+
+    <!-- Right: the step count by default. -->
+    <ComplicationSlot slotId="3" name="right" displayName="slot_right" x="308" y="234" width="72" height="72"
+        supportedTypes="RANGED_VALUE GOAL_PROGRESS SHORT_TEXT MONOCHROMATIC_IMAGE">
+      <Variant mode="AMBIENT" target="alpha" value="0" startOffset="0.35" duration="0.5"
+          interpolation="EASE_OUT" />
+      <DefaultProviderPolicy defaultSystemProvider="STEP_COUNT" defaultSystemProviderType="SHORT_TEXT" />
+      <BoundingOval x="0" y="0" width="72" height="72" />
+      <Complication type="RANGED_VALUE">
+        <PartDraw x="0" y="0" width="72" height="72">
+          <Arc centerX="36" centerY="36" width="66" height="66" startAngle="0" endAngle="359.9">
+            <Stroke color="#FF262626" thickness="5" />
+          </Arc>
+        </PartDraw>
+        <PartDraw x="0" y="0" width="72" height="72">
+          <Arc centerX="36" centerY="36" width="66" height="66" startAngle="0" endAngle="0">
+            <Transform target="endAngle"
+                value="359.9 * clamp(([COMPLICATION.RANGED_VALUE_VALUE] - [COMPLICATION.RANGED_VALUE_MIN]) / ([COMPLICATION.RANGED_VALUE_MAX] - [COMPLICATION.RANGED_VALUE_MIN]), 0, 1)" />
+            <Stroke color="[CONFIGURATION.accent.0]" thickness="5" cap="ROUND" />
+          </Arc>
+        </PartDraw>
+        <PartImage x="26" y="12" width="20" height="20" tintColor="[CONFIGURATION.accent.1]">
+          <Image resource="[COMPLICATION.MONOCHROMATIC_IMAGE]" />
+        </PartImage>
+        <PartText x="6" y="32" width="60" height="28">
+          <Text align="CENTER" ellipsis="TRUE">
+            <Font family="SYNC_TO_DEVICE" size="20" weight="SEMI_BOLD" color="#FFF1F1F1">
+              <Template>%s<Parameter expression="[COMPLICATION.TEXT]" /></Template>
+            </Font>
+          </Text>
+        </PartText>
+      </Complication>
+      <Complication type="GOAL_PROGRESS">
+        <PartDraw x="0" y="0" width="72" height="72">
+          <Arc centerX="36" centerY="36" width="66" height="66" startAngle="0" endAngle="359.9">
+            <Stroke color="#FF262626" thickness="5" />
+          </Arc>
+        </PartDraw>
+        <PartDraw x="0" y="0" width="72" height="72">
+          <Arc centerX="36" centerY="36" width="66" height="66" startAngle="0" endAngle="0">
+            <Transform target="endAngle"
+                value="359.9 * clamp([COMPLICATION.GOAL_PROGRESS_VALUE] / [COMPLICATION.GOAL_PROGRESS_TARGET_VALUE], 0, 1)" />
+            <Stroke color="[CONFIGURATION.accent.0]" thickness="5" cap="ROUND" />
+          </Arc>
+        </PartDraw>
+        <PartImage x="26" y="12" width="20" height="20" tintColor="[CONFIGURATION.accent.1]">
+          <Image resource="[COMPLICATION.MONOCHROMATIC_IMAGE]" />
+        </PartImage>
+        <PartText x="6" y="32" width="60" height="28">
+          <Text align="CENTER" ellipsis="TRUE">
+            <Font family="SYNC_TO_DEVICE" size="20" weight="SEMI_BOLD" color="#FFF1F1F1">
+              <Template>%s<Parameter expression="[COMPLICATION.TEXT]" /></Template>
+            </Font>
+          </Text>
+        </PartText>
+      </Complication>
+      <Complication type="SHORT_TEXT">
+        <PartDraw x="0" y="0" width="72" height="72">
+          <Ellipse x="0" y="0" width="72" height="72">
+            <Fill color="#FF1A1A1A" />
+          </Ellipse>
+        </PartDraw>
+        <PartImage x="26" y="12" width="20" height="20" tintColor="[CONFIGURATION.accent.1]">
+          <Image resource="[COMPLICATION.MONOCHROMATIC_IMAGE]" />
+        </PartImage>
+        <PartText x="6" y="32" width="60" height="28">
+          <Text align="CENTER" ellipsis="TRUE">
+            <Font family="SYNC_TO_DEVICE" size="20" weight="SEMI_BOLD" color="#FFF1F1F1">
+              <Template>%s<Parameter expression="[COMPLICATION.TEXT]" /></Template>
+            </Font>
+          </Text>
+        </PartText>
+      </Complication>
+      <Complication type="MONOCHROMATIC_IMAGE">
+        <PartDraw x="0" y="0" width="72" height="72">
+          <Ellipse x="0" y="0" width="72" height="72">
+            <Fill color="#FF1A1A1A" />
+          </Ellipse>
+        </PartDraw>
+        <PartImage x="20" y="20" width="32" height="32" tintColor="[CONFIGURATION.accent.0]">
+          <Image resource="[COMPLICATION.MONOCHROMATIC_IMAGE]" />
+        </PartImage>
+      </Complication>
+    </ComplicationSlot>
+
+    <!-- Bottom: RMNG's long text, the first clone that needs you, else the next event. -->
+    <ComplicationSlot slotId="4" name="bottom" displayName="slot_bottom" x="130" y="330" width="190" height="40"
+        supportedTypes="LONG_TEXT SHORT_TEXT">
+      <Variant mode="AMBIENT" target="alpha" value="0" startOffset="0.4" duration="0.5"
+          interpolation="EASE_OUT" />
+      <DefaultProviderPolicy
+          primaryProvider="dev.rmng.watch/dev.rmng.watch.wear.complication.AttentionComplicationService"
+          primaryProviderType="LONG_TEXT"
+          defaultSystemProvider="NEXT_EVENT"
+          defaultSystemProviderType="LONG_TEXT" />
+      <BoundingRoundBox x="0" y="0" width="190" height="40" cornerRadius="20" />
+      <Complication type="LONG_TEXT">
+        <PartText x="0" y="0" width="190" height="40">
+          <Text align="CENTER" ellipsis="TRUE">
+            <Font family="SYNC_TO_DEVICE" size="22" weight="MEDIUM" color="[CONFIGURATION.accent.1]">
+              <Template>%s<Parameter expression="[COMPLICATION.TEXT]" /></Template>
+            </Font>
+          </Text>
+        </PartText>
+      </Complication>
+      <Complication type="SHORT_TEXT">
+        <PartText x="0" y="0" width="190" height="40">
+          <Text align="CENTER" ellipsis="TRUE">
+            <Font family="SYNC_TO_DEVICE" size="22" weight="MEDIUM" color="[CONFIGURATION.accent.1]">
+              <Template>%s<Parameter expression="[COMPLICATION.TEXT]" /></Template>
+            </Font>
+          </Text>
+        </PartText>
+      </Complication>
+    </ComplicationSlot>
+  </Scene>
+</WatchFace>

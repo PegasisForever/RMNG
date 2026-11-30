@@ -110,6 +110,37 @@ class ConnectionTest {
         assertNotSame(b, c.transport())
     }
 
+    /** Wi-Fi that records what it is allowed to do. */
+    private class GateWifi : WifiPath {
+        val allowed = mutableListOf<Boolean>()
+
+        override fun allow(on: Boolean) {
+            allowed += on
+        }
+
+        override suspend fun acquire(timeoutMs: Long): Network? = null
+
+        override fun release() {}
+    }
+
+    /**
+     * The Continue screen starts over the app before the app stops: the app's pause leaves
+     * Wi-Fi to the screen on top, and the last pause drops it.
+     */
+    @Test fun wifiStaysAllowedUntilTheLastActivityPauses() {
+        val gate = GateWifi()
+        val c = connection(gate)
+        c.resume()
+        c.resume()
+        c.pause()
+        assertEquals(listOf(true, true), gate.allowed)
+        c.pause()
+        assertEquals(listOf(true, true, false), gate.allowed)
+        // A pause with nothing held still drops it.
+        c.pause()
+        assertEquals(listOf(true, true, false, false), gate.allowed)
+    }
+
     @Test fun thePhoneAnswerIsKeptFor15SecondsOrUntilARelayCallFails() = runTest {
         prefs = WearPrefs(mode = TransportMode.AUTO)
         val c = connection()

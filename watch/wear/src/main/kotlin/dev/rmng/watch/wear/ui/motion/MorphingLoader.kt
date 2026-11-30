@@ -7,6 +7,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asComposePath
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.ui.graphics.drawscope.translate
@@ -27,7 +28,8 @@ import dev.rmng.watch.wear.ui.theme.RmngColors
  * The Material 3 Expressive loading indicator: a soft shape that morphs through seven forms
  * (burst, cookie, pentagon, clover, sun, six cookie, circle) while it turns. Each morph takes
  * [STEP_MS] on an overshooting curve and adds a quarter turn, over a slow constant spin.
- * Reduced motion shows the cookie, still.
+ * Reduced motion shows the cookie, still. In ambient ([Ambient]) the still cookie is an
+ * outline, and the plate goes.
  *
  * [contained] puts it on a round [containerColor] plate, for loading over content.
  */
@@ -42,10 +44,12 @@ fun MorphingLoader(
 ) {
     val morphs = remember { LoaderShapes.morphs }
     val path = remember { android.graphics.Path() }
+    val ambient = LocalAmbient.current
     KeepTicking(clock)
     Canvas(modifier.size(size).semantics { progressBarRangeInfo = ProgressBarRangeInfo.Indeterminate }) {
         val half = this.size.minDimension / 2f
-        if (contained) drawCircle(containerColor, radius = half)
+        val outline = ambient.dim >= 1f
+        if (contained && !outline) drawCircle(containerColor, radius = half)
         val shapeRadius = half * if (contained) 0.62f else 0.92f
         val t = clock.millis
         val step = if (clock.animating) (t / STEP_MS).toInt() else 1
@@ -61,8 +65,9 @@ fun MorphingLoader(
         val composePath = path.asComposePath()
         translate(half, half) {
             rotate(angle, pivot = androidx.compose.ui.geometry.Offset.Zero) {
-                scale(shapeRadius * pulse, pivot = androidx.compose.ui.geometry.Offset.Zero) {
-                    drawPath(composePath, color)
+                val k = shapeRadius * pulse
+                scale(k, pivot = androidx.compose.ui.geometry.Offset.Zero) {
+                    if (outline) drawPath(composePath, color, style = Stroke(AMBIENT_LINE.toPx() / k)) else drawPath(composePath, color)
                 }
             }
         }

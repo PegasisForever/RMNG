@@ -18,6 +18,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.CornerRadius
@@ -39,6 +40,8 @@ import androidx.compose.ui.util.lerp
 import dev.rmng.watch.wear.core.RevealPlan
 import dev.rmng.watch.wear.core.Words
 import dev.rmng.watch.wear.ui.theme.RmngColors
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.launch
 
 /**
@@ -89,19 +92,24 @@ fun RevealText(
     val karaoke by animateFloatAsState(if (spokenWord >= 0) 1f else 0f, motion.timed(Motion.SHORT_MS), label = "karaoke")
     val pill = remember { Animatable(Rect.Zero, Rect.VectorConverter) }
     val sweep = remember { Animatable(1f) }
-    LaunchedEffect(lit, layout) {
-        val l = layout ?: return@LaunchedEffect
-        if (lit < 0) return@LaunchedEffect
-        val target = wordRect(l, spans, lit) ?: return@LaunchedEffect
-        val sameLine = pill.value != Rect.Zero && kotlin.math.abs(pill.value.center.y - target.center.y) < 2f
-        launch { if (sameLine && !motion.reduced) pill.animateTo(target, motion.snappy()) else pill.snapTo(target) }
-        if (motion.reduced) {
-            sweep.snapTo(1f)
-        } else {
-            sweep.snapTo(0f)
-            // About how long a voice takes over a word of this length.
-            val ms = ((spans[lit].last - spans[lit].first + 1) * 62).coerceIn(160, 520)
-            sweep.animateTo(1f, tween(ms, easing = LinearEasing))
+    val words by rememberUpdatedState(spans)
+    // The layout is read in the effect, not as its key: a key read would compose each new row twice.
+    LaunchedEffect(lit) {
+        val word = lit
+        if (word < 0) return@LaunchedEffect
+        snapshotFlow { layout }.filterNotNull().collectLatest { l ->
+            val span = words.getOrNull(word) ?: return@collectLatest
+            val target = wordRect(l, words, word) ?: return@collectLatest
+            val sameLine = pill.value != Rect.Zero && kotlin.math.abs(pill.value.center.y - target.center.y) < 2f
+            launch { if (sameLine && !motion.reduced) pill.animateTo(target, motion.snappy()) else pill.snapTo(target) }
+            if (motion.reduced) {
+                sweep.snapTo(1f)
+            } else {
+                sweep.snapTo(0f)
+                // About how long a voice takes over a word of this length.
+                val ms = ((span.last - span.first + 1) * 62).coerceIn(160, 520)
+                sweep.animateTo(1f, tween(ms, easing = LinearEasing))
+            }
         }
     }
 
