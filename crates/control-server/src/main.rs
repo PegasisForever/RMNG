@@ -8,6 +8,7 @@ mod agentlog;
 mod app;
 mod assets;
 mod bitrate;
+mod brief;
 mod buildinfra;
 mod cgroup;
 mod chat;

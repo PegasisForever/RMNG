@@ -18,6 +18,43 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class AttentionTextTest {
+    /** A message a watch shows at a glance stays as the agent wrote it, line breaks included. */
+    @Test
+    fun aShortMessageStaysWhole() {
+        assertEquals("Done. Tests pass.\nShall I open the PR?", AttentionText.short("  Done. Tests pass.\nShall I open the PR?\n"))
+        val exact = "a".repeat(AttentionText.SHORT_MAX)
+        assertEquals(exact, AttentionText.short(exact))
+    }
+
+    @Test
+    fun aLongMessageKeepsItsFirstSentence() {
+        val long = "Fixed the redirect loop in the login flow. " + "The rest explains every file that changed and why. ".repeat(5)
+        assertEquals("Fixed the redirect loop in the login flow.…", AttentionText.short(long))
+    }
+
+    @Test
+    fun codeAndMarkdownDoNotReachTheWatch() {
+        val long = "## Summary\n\n**Done**: the `auth` tests pass.\n\n```kotlin\nfun main() {}\n```\n- " + "Next steps follow here in detail. ".repeat(5)
+        assertEquals("Summary Done: the auth tests pass.…", AttentionText.short(long))
+    }
+
+    @Test
+    fun aLongFirstSentenceIsCutAtAWord() {
+        val long = "word ".repeat(60).trim()
+        val cut = AttentionText.short(long)
+        assertTrue(cut, cut.length <= AttentionText.SHORT_MAX)
+        assertTrue(cut, cut.endsWith("word…"))
+    }
+
+    /** The server's brief wins over the cut, and the idle line covers a clone with no words. */
+    @Test
+    fun theBriefIsTheMessageWhenThereIsOne() {
+        val e = AttentionEvent(id = "a", lastSaid = "x".repeat(300))
+        assertEquals("Tests pass, PR ready.", AttentionText.body(e, brief = " Tests pass, PR ready. "))
+        assertEquals("x".repeat(AttentionText.SHORT_MAX - 1) + "…", AttentionText.body(e, brief = " "))
+        assertEquals("The clone is now idle.", AttentionText.body(AttentionEvent(id = "a"), brief = null))
+    }
+
     @Test
     fun titleAndBodyOfAnIdleClone() {
         val e = AttentionEvent(id = "pega-we-150", title = "Add retry to the invoice webhook", at = 1, lastSaid = "  Done. The PR is open.\n")

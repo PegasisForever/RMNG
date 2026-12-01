@@ -11,6 +11,7 @@ import androidx.lifecycle.LifecycleService
 import androidx.lifecycle.lifecycleScope
 import dev.rmng.watch.phone.widget.WidgetUpdater
 import dev.rmng.watch.shared.Agent
+import dev.rmng.watch.shared.AttentionBrief
 import dev.rmng.watch.shared.AttentionEvent
 import dev.rmng.watch.shared.CloneState
 import dev.rmng.watch.shared.RmngApi
@@ -63,6 +64,12 @@ class AttentionService : LifecycleService() {
 
     /** The agent of each clone's last attention, so a repeat posts without a sessions call. */
     private val agents = ConcurrentHashMap<String, Agent>()
+
+    /**
+     * A `brief` that came before its alert was posted, by clone: the live post can still be
+     * waiting for its sessions call. [AttentionBrief.at] ties it to its alert. Main thread only.
+     */
+    private val earlyBriefs = HashMap<String, AttentionBrief>()
 
     /** Fires when a network comes up, to retry at once instead of waiting out the backoff. */
     private val networkUp = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
@@ -246,6 +253,10 @@ class AttentionService : LifecycleService() {
                 settings.removeDismissed(event.event.id)
                 lifecycleScope.launch { postLive(event.event, url, api) }
             }
+            // On the main thread, like postLive, so a brief and its post cannot interleave.
+            is WatchEvent.Brief -> lifecycleScope.launch {
+                if (!notifier.applyBrief(event.brief, url)) earlyBriefs[event.brief.id] = event.brief
+            }
             WatchEvent.Ping -> Unit
         }
     }
@@ -261,7 +272,8 @@ class AttentionService : LifecycleService() {
         val agent = cached ?: session(api, event.id, LIVE_SESSIONS_TIMEOUT_MS)?.agent
         agent?.let { agents[event.id] = it }
         // The feed keeps the event. The notification goes up only if the clone still needs the operator.
-        if (AttentionGate.stillWanted(event.id, before, lastAttention)) notifier.postAttention(event, url, agent, alert = true)
+        val brief = earlyBriefs.remove(event.id)?.takeIf { it.at == event.at }?.brief
+        if (AttentionGate.stillWanted(event.id, before, lastAttention)) notifier.postAttention(event, url, agent, alert = true, brief = brief)
         feed.add(FeedItem.of(event, agent))
         if (cached != null) session(api, event.id, BACKFILL_SESSIONS_TIMEOUT_MS)?.agent?.let { agents[event.id] = it }
     }

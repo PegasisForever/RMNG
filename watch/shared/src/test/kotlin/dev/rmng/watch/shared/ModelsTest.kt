@@ -215,6 +215,13 @@ class ModelsTest {
         assertFalse(snaps.single().busy)
     }
 
+    /** The server's `brief` event, as watch.rs writes it. */
+    @Test
+    fun aBriefEventReadsItsSummary() {
+        val event = SseEvent("brief", "{\"id\":\"pega-we-150\",\"at\":3,\"brief\":\"Tests pass.\"}").toWatchEvent()
+        assertEquals(WatchEvent.Brief(AttentionBrief("pega-we-150", 3, "Tests pass.")), event)
+    }
+
     @Test
     fun unknownEventsAreSkipped() {
         assertNull(SseEvent("lxcStats", "{}").toWatchEvent())

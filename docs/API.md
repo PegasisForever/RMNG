@@ -71,7 +71,7 @@ disk; `/` is its shell, `/app` the app), the JSON control API, two SSE streams, 
 | POST | `/api/hosts/:id/sessions/:sid/message` | Send text straight into one session | 200 `{ok,via}` |
 | POST | `/api/hosts/:id/sessions/:sid/keys` | Press keys in a session's tmux pane | 204 |
 | GET | `/api/watch` | The fleet summary for a watch | 200 `WatchSummary` |
-| GET | `/api/watch/events` | The summary on change, plus named `attention` events | 200 SSE |
+| GET | `/api/watch/events` | The summary on change, plus named `attention` and `brief` events | 200 SSE |
 | POST | `/api/hosts/:id/seen` | Clear a clone's unread flag without selecting it | 204 |
 | POST | `/api/clones/:id/mute` | Mute or unmute one clone | 204 |
 | GET | `/api/hosts/:id/screenshot.jpg` | One monitor as a JPEG fitted to a box | 200 `image/jpeg` |
@@ -1349,7 +1349,14 @@ actions it takes without changing what the desk shows. Handlers are in
    from false to true and it passes the `attention` filter. `at` is epoch ms. `lastSaid` is the
    newest `lastSaid` among the clone's sessions. A clone's first sighting, and the first summary
    after a server start, raise nothing.
-4. A named `ping` event every 25 s, plus a 20 s keep-alive comment.
+4. A named `brief` event `{ id, at, brief }` after an `attention` event whose `lastSaid` is over
+   140 characters, the most a watch shows at a glance. `brief` is one sentence of at most 120
+   characters that the judge's model writes from `lastSaid` (the Gemini key or Codex account set
+   for the stuck judge, the same model that already reads each session's last message). `id` and
+   `at` match the attention event. No `brief` follows when no judge is set up or the model fails,
+   and a client then shows `lastSaid` itself. A summary is cached by message, so an attention event
+   raised again for the same message costs no second call.
+5. A named `ping` event every 25 s, plus a 20 s keep-alive comment.
 
 ### `POST /api/hosts/:id/seen` → 204
 
