@@ -39,10 +39,50 @@ object AttentionText {
 
     fun title(event: AttentionEvent): String = "${cloneName(event.id, event.title)} stopped working"
 
-    /** The clone's last words, else what happened to it, as the web app says it. */
-    fun body(event: AttentionEvent): String =
-        event.lastSaid?.trim()?.takeIf { it.isNotEmpty() }
+    /**
+     * The notification's message, sized for a watch: the server's [brief] of the clone's last
+     * words, else those words cut by [short], else what happened to the clone, as the web app
+     * says it.
+     */
+    fun body(event: AttentionEvent, brief: String? = null): String =
+        brief?.trim()?.takeIf { it.isNotEmpty() }
+            ?: event.lastSaid?.trim()?.takeIf { it.isNotEmpty() }?.let(::short)
             ?: if (event.offline) "The clone went offline." else "The clone is now idle."
+
+    /** The most a watch shows of a message at a glance, as the server's `brief` rule counts it. */
+    const val SHORT_MAX = 140
+
+    /**
+     * [text] for a watch screen. Text of at most [SHORT_MAX] characters stays as it is, as the
+     * server sends it without a brief. Longer text loses its code blocks, code ticks and
+     * markdown marks, and its lines are joined. If it is still too long, it keeps its first
+     * sentence, or as many words as fit, and ends in an ellipsis.
+     */
+    fun short(text: String): String {
+        val trimmed = text.trim()
+        if (trimmed.length <= SHORT_MAX) return trimmed
+        val plain = text
+            .replace(CODE_BLOCK, " ")
+            .lines()
+            .joinToString(" ") { it.trim().replace(LINE_MARK, "") }
+            .replace("**", "")
+            .replace("__", "")
+            .replace("`", "")
+            .replace(SPACES, " ")
+            .trim()
+            .ifEmpty { text.replace(SPACES, " ").trim() }
+        if (plain.length <= SHORT_MAX) return plain
+        val sentence = SENTENCE_END.find(plain)?.let { plain.substring(0, it.range.first + 1) }
+        if (sentence != null && sentence.length < SHORT_MAX) return "$sentence…"
+        val cut = plain.substring(0, SHORT_MAX - 1)
+        val words = cut.substringBeforeLast(' ', missingDelimiterValue = cut).trimEnd(',', ';', ':', ' ')
+        return "${words.ifEmpty { cut }}…"
+    }
+
+    private val CODE_BLOCK = Regex("```[\\s\\S]*?(```|$)")
+    private val LINE_MARK = Regex("^(#{1,6}|[-*•>]|\\d+[.)])\\s+")
+    private val SPACES = Regex("\\s+")
+    private val SENTENCE_END = Regex("[.!?](?=\\s)")
 
     fun agentName(agent: Agent): String = when (agent) {
         Agent.CLAUDE -> "Claude Code"

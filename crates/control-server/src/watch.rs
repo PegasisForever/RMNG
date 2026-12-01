@@ -22,8 +22,8 @@ use futures::stream::{Stream, StreamExt};
 use tokio::sync::broadcast;
 use tokio_stream::wrappers::BroadcastStream;
 use wire::watch::{
-    MuteRequest, SessionCounts, WATCH_VERSION, WatchAccount, WatchAttention, WatchClone, WatchHost,
-    WatchOp, WatchState, WatchSummary,
+    MuteRequest, SessionCounts, WATCH_VERSION, WatchAccount, WatchAttention, WatchBrief,
+    WatchClone, WatchHost, WatchOp, WatchState, WatchSummary,
 };
 use wire::{ControlState, MonitorState, OperationStatus, Provider};
 
@@ -45,12 +45,16 @@ pub enum WatchEvent {
     Summary(String),
     /// A [`WatchAttention`], as JSON.
     Attention(String),
+    /// A [`WatchBrief`], as JSON.
+    Brief(String),
 }
 
 /// The newest summary and the stream's fan-out.
 pub struct WatchBus {
     tx: broadcast::Sender<WatchEvent>,
     latest: RwLock<Option<WatchSummary>>,
+    /// The `brief` events' summaries, by message.
+    pub(crate) briefs: crate::brief::Briefs,
 }
 
 impl Default for WatchBus {
@@ -65,6 +69,7 @@ impl WatchBus {
         Self {
             tx,
             latest: RwLock::new(None),
+            briefs: crate::brief::Briefs::default(),
         }
     }
 
@@ -111,6 +116,13 @@ impl WatchBus {
         }
         raised
     }
+
+    /// Send a `brief` event ([`crate::brief`]).
+    pub(crate) fn send_brief(&self, brief: &WatchBrief) {
+        if let Ok(json) = serde_json::to_string(brief) {
+            let _ = self.tx.send(WatchEvent::Brief(json));
+        }
+    }
 }
 
 /// The clones of `next` whose `unread` went from false to true since `prev` and that pass the
@@ -129,7 +141,7 @@ fn attention_edges<'a>(prev: &WatchSummary, next: &'a WatchSummary) -> Vec<&'a W
 }
 
 /// `s` cut to `max` characters, the last one an ellipsis when anything was cut.
-fn clip(s: &str, max: usize) -> String {
+pub(crate) fn clip(s: &str, max: usize) -> String {
     match s.char_indices().nth(max.saturating_sub(1)) {
         Some((cut, _)) if s[cut..].chars().nth(1).is_some() => format!("{}…", &s[..cut]),
         _ => s.to_string(),
@@ -282,6 +294,10 @@ pub async fn run(app: App) {
         let at = crate::clone_ops::now_ms();
         for a in app.watch.publish(next, at, |id| app.sessions.last_said(id)) {
             tracing::debug!(clone = %a.id, "watch attention");
+            // The alert goes out at once. A summary for a watch follows when the model answers.
+            if a.last_said.as_deref().is_some_and(crate::brief::wanted) {
+                tokio::spawn(crate::brief::run(app.clone(), a));
+            }
         }
     }
 }
@@ -291,8 +307,8 @@ pub(crate) async fn get(State(app): State<App>) -> Json<WatchSummary> {
     Json(summary(&app))
 }
 
-/// `GET /api/watch/events`: the summary on connect and on each change, `attention` events, and
-/// a `ping` every 25 s.
+/// `GET /api/watch/events`: the summary on connect and on each change, `attention` events, the
+/// `brief` events that follow some of them, and a `ping` every 25 s.
 pub(crate) async fn events(
     State(app): State<App>,
 ) -> Sse<impl Stream<Item = Result<Event, Infallible>>> {
@@ -305,6 +321,7 @@ pub(crate) async fn events(
             Ok(WatchEvent::Attention(json)) => {
                 Some(Ok(Event::default().event("attention").data(json)))
             }
+            Ok(WatchEvent::Brief(json)) => Some(Ok(Event::default().event("brief").data(json))),
             // Lagged: the next summary resyncs.
             Err(_) => None,
         }
@@ -556,6 +573,22 @@ mod tests {
         assert!(!raised[0].offline);
         assert!(matches!(rx.try_recv(), Ok(WatchEvent::Summary(_))));
         assert!(matches!(rx.try_recv(), Ok(WatchEvent::Attention(_))));
+    }
+
+    /// The phone matches a brief to its alert by `id` and `at`, the field names it reads.
+    #[test]
+    fn a_brief_goes_out_as_its_own_event() {
+        let bus = WatchBus::new();
+        let mut rx = bus.subscribe();
+        bus.send_brief(&WatchBrief {
+            id: "a".into(),
+            at: 3,
+            brief: "Tests pass.".into(),
+        });
+        let Ok(WatchEvent::Brief(json)) = rx.try_recv() else {
+            panic!("no brief event");
+        };
+        assert_eq!(json, r#"{"id":"a","at":3,"brief":"Tests pass."}"#);
     }
 
     #[test]

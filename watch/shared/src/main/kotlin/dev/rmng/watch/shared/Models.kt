@@ -131,6 +131,19 @@ data class AttentionEvent(
     val lastSaid: String? = null,
 )
 
+/**
+ * The named `brief` event of GET /api/watch/events: a one-line summary of an [AttentionEvent]'s
+ * `lastSaid`, short enough for a watch. It follows that event, matched by [id] and [at], when the
+ * server's judge model is set up and `lastSaid` is over 140 characters.
+ */
+@Serializable
+data class AttentionBrief(
+    val id: String,
+    /** The `at` of the attention event this summarizes. */
+    val at: Long = 0,
+    val brief: String,
+)
+
 // ---------------------------------------------------------------------------------------------
 // Agent sessions: GET /api/hosts/:id/sessions and friends.
 // ---------------------------------------------------------------------------------------------

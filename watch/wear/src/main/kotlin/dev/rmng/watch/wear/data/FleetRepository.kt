@@ -105,6 +105,8 @@ class FleetRepository(
                         if (event != null && ringsOnScreen.get() == 0) haptics.play(event.haptic)
                         _attention.tryEmit(e.event)
                     }
+                    // The phone puts the summary in its alert, and the watch shows that alert.
+                    is WatchEvent.Brief -> Unit
                     WatchEvent.Ping -> if (_live.value.link != Link.LIVE) _live.value = FleetLive(Link.LIVE)
                 }
                 true

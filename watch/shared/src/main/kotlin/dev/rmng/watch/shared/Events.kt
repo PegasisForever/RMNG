@@ -8,6 +8,7 @@ sealed interface WatchEvent {
     /** The default event. [json] is the raw data, for the cache and the `/rmng/summary` item. */
     data class Summary(val summary: WatchSummary, val json: String) : WatchEvent
     data class Attention(val event: AttentionEvent) : WatchEvent
+    data class Brief(val brief: AttentionBrief) : WatchEvent
     data object Ping : WatchEvent
 }
 
@@ -26,6 +27,7 @@ sealed interface SessionEvent {
 fun SseEvent.toWatchEvent(): WatchEvent? = when (event) {
     SseEvent.MESSAGE -> WatchEvent.Summary(RmngJson.decodeFromString(WatchSummary.serializer(), data), data)
     "attention" -> WatchEvent.Attention(RmngJson.decodeFromString(AttentionEvent.serializer(), data))
+    "brief" -> WatchEvent.Brief(RmngJson.decodeFromString(AttentionBrief.serializer(), data))
     "ping" -> WatchEvent.Ping
     else -> null
 }

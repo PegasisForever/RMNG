@@ -146,6 +146,8 @@ const CODEX_RESPONSES: &str = "https://chatgpt.com/backend-api/codex/responses";
 /// Reasoning effort for the GPT path. Measured at 3.5s per call on `gpt-5.6-luna`, well
 /// inside [`ASK_TIMEOUT`].
 const CODEX_EFFORT: &str = "medium";
+/// Reasoning effort on the ChatGPT path for a watch alert summary ([`complete_text`]).
+const BRIEF_EFFORT: &str = "low";
 /// Fixed model for the ChatGPT path.
 const CODEX_MODEL: &str = "gpt-5.6-luna";
 /// Fixed model for the Gemini path.
@@ -2645,18 +2647,66 @@ async fn ask_codex(
     model: &str,
     view: &Value,
 ) -> Result<(Answer, Option<crate::stucklog::CallUsage>)> {
-    let body = json!({
+    let input = serde_json::to_string_pretty(view)?;
+    let (text, usage) =
+        codex_text(http, token, account_id, model, SYSTEM, &input, CODEX_EFFORT).await?;
+    Ok((parse_answer(&text), usage))
+}
+
+/// A plain-text answer from the judge's backend to a caller's own `system` prompt and `input`:
+/// the watch alert summary ([`crate::brief`]). The same endpoints and models as the judge, with
+/// the least reasoning each takes, since the summary is a short rewrite, not a judgment.
+pub(crate) async fn complete_text(
+    http: &reqwest::Client,
+    backend: &Backend,
+    system: &str,
+    input: &str,
+) -> Result<String> {
+    let (text, _) = match backend {
+        Backend::Codex { token, account_id } => {
+            codex_text(
+                http,
+                token,
+                account_id,
+                CODEX_MODEL,
+                system,
+                input,
+                BRIEF_EFFORT,
+            )
+            .await?
+        }
+        Backend::Gemini { key } => gemini_text(http, key, system, input, false).await?,
+    };
+    Ok(text)
+}
+
+/// The Codex request body: `system` as the instructions and `input` as the one user message.
+fn codex_body(model: &str, system: &str, input: &str, effort: &str) -> Value {
+    json!({
         "model": model,
-        "instructions": SYSTEM,
+        "instructions": system,
         "input": [{
             "type": "message",
             "role": "user",
-            "content": [{"type": "input_text", "text": serde_json::to_string_pretty(view)?}],
+            "content": [{"type": "input_text", "text": input}],
         }],
-        "reasoning": {"effort": CODEX_EFFORT},
+        "reasoning": {"effort": effort},
         "store": false,
         "stream": true,
-    });
+    })
+}
+
+/// One call to the Codex endpoint, as [`ask_codex`] describes it: the answer's text and usage.
+async fn codex_text(
+    http: &reqwest::Client,
+    token: &str,
+    account_id: &str,
+    model: &str,
+    system: &str,
+    input: &str,
+    effort: &str,
+) -> Result<(String, Option<crate::stucklog::CallUsage>)> {
+    let body = codex_body(model, system, input, effort);
     let resp = http
         .post(CODEX_RESPONSES)
         .timeout(ASK_TIMEOUT)
@@ -2677,8 +2727,7 @@ async fn ask_codex(
             None => anyhow::anyhow!("{line}"),
         });
     }
-    let (text, usage) = codex_answer_text(&text)?;
-    Ok((parse_answer(&text), usage))
+    codex_answer_text(&text)
 }
 
 /// Ask Gemini with the stored API key.
@@ -2687,18 +2736,39 @@ async fn ask_gemini(
     key: &str,
     view: &Value,
 ) -> Result<(Answer, Option<crate::stucklog::CallUsage>)> {
+    let input = serde_json::to_string_pretty(view)?;
+    let (text, usage) = gemini_text(http, key, SYSTEM, &input, true).await?;
+    Ok((parse_answer(&text), usage))
+}
+
+/// The Gemini request body. `json` asks for a JSON answer, as the judge's verdict is.
+fn gemini_body(system: &str, input: &str, json: bool) -> Value {
+    let mut generation = json!({
+        "thinkingConfig": { "thinkingLevel": GEMINI_THINKING },
+        "temperature": 0,
+    });
+    if json {
+        generation["responseMimeType"] = json!("application/json");
+    }
+    json!({
+        "systemInstruction": { "parts": [{ "text": system }] },
+        "contents": [{ "parts": [{ "text": input }] }],
+        "generationConfig": generation,
+    })
+}
+
+/// One call to Gemini: the answer's text and usage.
+async fn gemini_text(
+    http: &reqwest::Client,
+    key: &str,
+    system: &str,
+    input: &str,
+    json: bool,
+) -> Result<(String, Option<crate::stucklog::CallUsage>)> {
     let url = format!(
         "https://generativelanguage.googleapis.com/v1beta/models/{GEMINI_MODEL}:generateContent"
     );
-    let body = json!({
-        "systemInstruction": { "parts": [{ "text": SYSTEM }] },
-        "contents": [{ "parts": [{ "text": serde_json::to_string_pretty(view)? }] }],
-        "generationConfig": {
-            "thinkingConfig": { "thinkingLevel": GEMINI_THINKING },
-            "responseMimeType": "application/json",
-            "temperature": 0,
-        },
-    });
+    let body = gemini_body(system, input, json);
     let resp = http
         .post(url)
         .timeout(ASK_TIMEOUT)
@@ -2740,7 +2810,7 @@ async fn ask_gemini(
         cached_input_tokens: u.get("cachedContentTokenCount").and_then(|n| n.as_u64()),
         reasoning_output_tokens: u.get("thoughtsTokenCount").and_then(|n| n.as_u64()),
     });
-    Ok((parse_answer(&answer_text), usage))
+    Ok((answer_text, usage))
 }
 
 /// One line describing a failed call, reading the body rather than only its status.
@@ -5960,5 +6030,38 @@ data: {"type":"response.completed","response":{"id":"resp_1","status":"completed
             .unwrap();
         assert_eq!(answer.will_progress, Some(false), "{answer:?}");
         println!("served: {answer:?} cost {usage:?}");
+    }
+
+    /// The judge's bodies are what they were before the summary shared the calls: its system
+    /// prompt, a JSON answer from Gemini, and its own reasoning effort on the ChatGPT path.
+    #[test]
+    fn the_judge_and_the_summary_send_their_own_bodies() {
+        let judge = gemini_body(SYSTEM, "{}", true);
+        assert_eq!(judge["systemInstruction"]["parts"][0]["text"], SYSTEM);
+        assert_eq!(judge["contents"][0]["parts"][0]["text"], "{}");
+        assert_eq!(
+            judge["generationConfig"]["responseMimeType"],
+            "application/json"
+        );
+        assert_eq!(
+            judge["generationConfig"]["thinkingConfig"]["thinkingLevel"],
+            GEMINI_THINKING
+        );
+        assert_eq!(judge["generationConfig"]["temperature"], 0);
+
+        let brief = gemini_body("shorten", "text", false);
+        assert!(brief["generationConfig"].get("responseMimeType").is_none());
+        assert_eq!(brief["systemInstruction"]["parts"][0]["text"], "shorten");
+
+        let codex = codex_body(CODEX_MODEL, SYSTEM, "{}", CODEX_EFFORT);
+        assert_eq!(codex["instructions"], SYSTEM);
+        assert_eq!(codex["input"][0]["content"][0]["text"], "{}");
+        assert_eq!(codex["reasoning"]["effort"], "medium");
+        assert_eq!(codex["stream"], true);
+        assert_eq!(codex["store"], false);
+        assert_eq!(
+            codex_body(CODEX_MODEL, "shorten", "text", BRIEF_EFFORT)["reasoning"]["effort"],
+            "low"
+        );
     }
 }

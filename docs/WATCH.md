@@ -207,7 +207,8 @@ The phone app is named RMNG Watch.
   `GET /api/watch/events`. It pushes each changed fleet summary to the watch and posts a
   notification for each clone that starts to need you.
 - **Notifications.** One per clone, titled with the clone's name. The message is the agent's last
-  words, else "The clone is now idle." or "The clone went offline.". The actions are Reply (the
+  words sized for a watch (see [Alert summaries](#alert-summaries)), else "The clone is now idle."
+  or "The clone went offline.". The actions are Reply (the
   choices Mark seen, continue, yes and stop, or your own words), Mark seen and Mute. Android
   bridges phone notifications to a paired watch. There the actions are Reply, shown inline, Open
   on watch, Mark seen and Mute. Open on watch opens the RMNG watch app at the clone.
@@ -265,8 +266,8 @@ The APK (Android application package) files land here:
 | Phone | `watch/phone/build/outputs/apk/release/phone-release.apk` | `watch/phone/build/outputs/apk/debug/phone-debug.apk` |
 
 The release APKs are minified with R8 and carry a Baseline Profile, a list of the classes and
-methods that Android compiles ahead of time. Both apps, debug and release, are versionCode 2,
-versionName 0.2.0. The build also writes the watch's profile as a separate file,
+methods that Android compiles ahead of time. Both apps, debug and release, are versionCode 3,
+versionName 0.2.1. The build also writes the watch's profile as a separate file,
 `watch/wear/build/outputs/apk/release/baselineProfiles/0/wear-release.dm`, for the install in
 [Watch over Wi-Fi](#watch-over-wi-fi).
 
@@ -709,6 +710,28 @@ Updates can appear in Pixel Watch 5's At a Glance.
 - It never shows for "needs you": Android's Live Update rules list alerts and chat messages as
   uses to avoid. Messages to the host agent do not start one either.
 
+### Alert summaries
+
+An agent's last message can run to 700 characters, and a watch shows about 140 at a glance. So
+a notification's message is sized for the watch:
+
+- A message of at most 140 characters shows as the agent wrote it.
+- A longer one first shows cut down on the phone: code blocks, code ticks and markdown marks go,
+  the lines join, and it keeps its first sentence, or as many words as fit, with an ellipsis.
+- When the web app's Settings has Stuck detection set up (a Gemini API key, or a ChatGPT
+  account), the server also asks that model for one sentence of at most 120 characters. Once the
+  model answers, the server sends it as a `brief` event after the attention event
+  ([API](API.md)). The phone then puts it in place of the cut, silently, on the phone and on the
+  watch. A brief that arrives before the phone posts the notification is the message from the
+  start.
+- Notifications posted when the stream reconnects get the cut only. The server writes briefs
+  for live attention events.
+- Stuck detection already sends each session's last message to that model, so the summary sends
+  it nothing new. With Stuck detection not set up, the cut stays.
+
+The whole message stays one tap away: a tap on the notification opens the clone in the web app,
+and Open on watch opens it on the watch.
+
 ### Replying from a notification
 
 Reply works on the phone, and on the watch's copy of the notification. The phone picks a session
@@ -858,6 +881,10 @@ screenshot tests on that machine. These are unchecked:
   whether a dismissal on the watch reaches the phone. Also the inline Reply, Open on watch, and
   which reply a double pinch sends: the Mark seen choice, or a reply the watch generated, since
   Reply also allows generated replies.
+- **Alert summaries.** No real model has written a brief: the tests check the prompt's request
+  body, the clean-up of an answer, and the phone's swap. Unchecked: how good the Gemini and
+  ChatGPT summaries are and how long they take, and whether the watch's copy of the notification
+  shows the brief once the phone swaps it in.
 - **Voice and sound.** The microphone prompt, the in-app recognizer and its fallbacks, and the
   timing of the read aloud highlight.
 - **Haptics.** Which vibration primitives Pixel Watch 5 supports, so which pattern each haptic

@@ -114,6 +114,18 @@ pub struct WatchAttention {
     pub last_said: Option<String>,
 }
 
+/// The named `brief` event: a one-line summary of an `attention` event's `lastSaid`, short
+/// enough for a watch. It follows that event, matched by `id` and `at`, when the server's judge
+/// model is set up and `lastSaid` is too long for a watch screen.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WatchBrief {
+    pub id: String,
+    /// The `at` of the attention event this summarizes.
+    pub at: i64,
+    pub brief: String,
+}
+
 /// `POST /api/clones/:id/mute`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct MuteRequest {

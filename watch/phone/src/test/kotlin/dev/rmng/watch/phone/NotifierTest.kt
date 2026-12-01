@@ -10,6 +10,7 @@ import android.graphics.Canvas
 import android.graphics.Color
 import androidx.core.app.NotificationCompat
 import dev.rmng.watch.shared.Agent
+import dev.rmng.watch.shared.AttentionBrief
 import dev.rmng.watch.shared.AttentionEvent
 import dev.rmng.watch.shared.CloneLink
 import java.io.File
@@ -108,6 +109,42 @@ class NotifierTest {
             listOf(ActionReceiver.ACTION_REPLY, ActionReceiver.ACTION_OPEN_ON_WATCH, ActionReceiver.ACTION_SEEN, ActionReceiver.ACTION_MUTE),
             watch.actions.map { shadowOf(it.actionIntent).savedIntent.action },
         )
+    }
+
+    /** A brief replaces the message it summarizes, silently, and leaves the reply after it. */
+    @Test
+    fun aBriefTakesThePlaceOfTheLongMessage() {
+        val event = AttentionEvent("pega-we-150", "Webhook retry", at = 1_795_931_901_541, lastSaid = "Done. " + "Long details. ".repeat(30))
+        notifier.postAttention(event, null, Agent.CLAUDE)
+        assertEquals("the alert itself sounds", Notification.GROUP_ALERT_ALL, posted("pega-we-150").groupAlertBehavior)
+        notifier.appendLine("pega-we-150", "Push it", fromMe = true, serverUrl = null)
+
+        assertTrue(notifier.applyBrief(AttentionBrief("pega-we-150", event.at, "Tests pass, ready to push."), null))
+        val n = posted("pega-we-150")
+        val messages = requireNotNull(NotificationCompat.MessagingStyle.extractMessagingStyleFromNotification(n)).messages
+        assertEquals(listOf("Tests pass, ready to push.", "Push it"), messages.map { it.text.toString() })
+        assertEquals("Claude Code", messages.first().person?.name)
+        assertEquals(event.at, messages.first().timestamp)
+        assertEquals("the swap makes no sound", Notification.GROUP_ALERT_SUMMARY, n.groupAlertBehavior)
+    }
+
+    /** A brief with no matching alert showing is not applied, so the service keeps it for the post. */
+    @Test
+    fun aBriefWithoutItsAlertIsNotApplied() {
+        assertFalse(notifier.applyBrief(AttentionBrief("pega-we-150", 1, "Tests pass."), null))
+        notifier.postAttention(AttentionEvent("pega-we-150", at = 5, lastSaid = "x".repeat(300)), null)
+        assertFalse("another alert's brief", notifier.applyBrief(AttentionBrief("pega-we-150", 4, "Old."), null))
+        assertFalse("an empty brief", notifier.applyBrief(AttentionBrief("pega-we-150", 5, " "), null))
+        val text = NotificationCompat.MessagingStyle.extractMessagingStyleFromNotification(posted("pega-we-150"))!!.messages.single().text
+        assertEquals("x".repeat(AttentionText.SHORT_MAX - 1) + "…", text.toString())
+    }
+
+    /** A live alert posted after its brief came carries the brief from the start. */
+    @Test
+    fun aBriefThatCameFirstIsTheFirstMessage() {
+        notifier.postAttention(AttentionEvent("pega-we-150", at = 5, lastSaid = "x".repeat(300)), null, brief = "Asks which port to use.")
+        val text = NotificationCompat.MessagingStyle.extractMessagingStyleFromNotification(posted("pega-we-150"))!!.messages.single().text
+        assertEquals("Asks which port to use.", text.toString())
     }
 
     /** A tap opens the alerted clone in the web app, not whichever clone the web app shows. */

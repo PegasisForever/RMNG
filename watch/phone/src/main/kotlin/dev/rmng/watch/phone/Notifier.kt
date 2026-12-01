@@ -20,6 +20,7 @@ import androidx.core.content.ContextCompat
 import androidx.core.net.toUri
 import dev.rmng.watch.phone.ui.RmngColors
 import dev.rmng.watch.shared.Agent
+import dev.rmng.watch.shared.AttentionBrief
 import dev.rmng.watch.shared.AttentionEvent
 import dev.rmng.watch.shared.WebLink
 
@@ -68,14 +69,39 @@ class Notifier(context: Context) {
      * Posts (or replaces) the clone's notification for [event]. A MessagingStyle conversation
      * titled with the clone's name, with one message from [agent] (its mark as the avatar).
      * [alert] false posts it silently, for the second and later notifications of one reconnect.
+     * The message is the server's [brief] when one came first, else a watch-length cut of the
+     * agent's last words ([AttentionText.body]).
      */
-    fun postAttention(event: AttentionEvent, serverUrl: String?, agent: Agent? = null, alert: Boolean = true) {
+    fun postAttention(event: AttentionEvent, serverUrl: String?, agent: Agent? = null, alert: Boolean = true, brief: String? = null) {
         val name = AttentionText.cloneName(event.id, event.title)
         val style = NotificationCompat.MessagingStyle(me())
             .setConversationTitle(name)
             .setGroupConversation(true)
-            .addMessage(AttentionText.body(event), event.at.takeIf { it > 0 } ?: System.currentTimeMillis(), agentPerson(agent, name))
+            .addMessage(AttentionText.body(event, brief), event.at.takeIf { it > 0 } ?: System.currentTimeMillis(), agentPerson(agent, name))
         notify(AttentionText.tag(event.id), ID_ATTENTION, attention(event.id, name, style, alert, serverUrl))
+    }
+
+    /**
+     * Puts [brief] in place of the message it summarizes, silently: the agent's message whose
+     * time is the attention event's `at`. Replies and status lines after it stay. Returns false
+     * when no such notification or message is showing, so the caller can keep the brief for the
+     * post that is still on its way.
+     */
+    fun applyBrief(brief: AttentionBrief, serverUrl: String?): Boolean {
+        if (brief.brief.isBlank()) return false
+        val old = active(brief.id) ?: return false
+        val style = NotificationCompat.MessagingStyle.extractMessagingStyleFromNotification(old) ?: return false
+        val index = style.messages.indexOfFirst { it.timestamp == brief.at && it.person?.key != ME_KEY }
+        if (index < 0) return false
+        val name = old.extras?.getString(EXTRA_NAME) ?: brief.id
+        val rebuilt = NotificationCompat.MessagingStyle(me())
+            .setConversationTitle(style.conversationTitle)
+            .setGroupConversation(style.isGroupConversation)
+        style.messages.forEachIndexed { i, m ->
+            rebuilt.addMessage(if (i == index) brief.brief.trim() else m.text, m.timestamp, m.person)
+        }
+        notify(AttentionText.tag(brief.id), ID_ATTENTION, attention(brief.id, name, rebuilt, alert = false, serverUrl))
+        return true
     }
 
     /**
@@ -213,7 +239,7 @@ class Notifier(context: Context) {
         return PendingIntent.getActivity(context, 0, intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK), PendingIntent.FLAG_IMMUTABLE)
     }
 
-    private fun me() = Person.Builder().setName(AttentionText.ME).setKey("me").build()
+    private fun me() = Person.Builder().setName(AttentionText.ME).setKey(ME_KEY).build()
 
     private fun rmngPerson() = Person.Builder()
         .setName(AttentionText.RMNG)
@@ -319,6 +345,9 @@ class Notifier(context: Context) {
 
     companion object {
         const val CHANNEL_ATTENTION = "attention"
+
+        /** The operator's [Person] key in an attention conversation. */
+        private const val ME_KEY = "me"
         const val CHANNEL_STREAM = "stream"
         const val CHANNEL_STOPPED = "stream_stopped"
         const val CHANNEL_RELAY = "relay"
