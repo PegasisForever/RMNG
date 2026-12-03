@@ -117,6 +117,11 @@ pub fn router(app: App) -> Router {
         .route("/api/watch/events", get(crate::watch::events))
         .route("/api/hosts/:id/seen", post(crate::watch::seen))
         .route("/api/clones/:id/mute", post(crate::watch::mute))
+        // Talk: a Gemini Live token locked to one session's context, and the call's read tools
+        // (see `crate::voice`).
+        .route("/api/voice/session", post(crate::voice::session))
+        .route("/api/voice/read", post(crate::voice::read))
+        .route("/api/voice/events", get(crate::voice::events))
         .route("/api/self", get(clone_self))
         // Claude + Codex accounts. The server owns each account's OAuth refresh lifecycle and
         // pushes only short-lived access tokens into clones; these twelve are symmetric across
@@ -2018,7 +2023,8 @@ struct TestReq {
 /// `POST /api/config/test` — validate a setting from the UI. `"docker"` re-runs the Docker
 /// self-setup probe and collapses the [`crate::docker::EnvReport`] into a single
 /// `(ok, message)` verdict (the row-by-row breakdown is `GET /api/setup/env`).
-/// `"judge"` puts one real stuck-detection question to the picked backend.
+/// `"judge"` puts one real stuck-detection question to the picked backend. `"voice"` mints one
+/// Talk token with `value` as the unsaved Gemini key.
 async fn config_test(State(app): State<App>, Json(req): Json<TestReq>) -> Json<serde_json::Value> {
     let (ok, message) = match req.what.as_str() {
         "docker" => {
@@ -2027,6 +2033,7 @@ async fn config_test(State(app): State<App>, Json(req): Json<TestReq>) -> Json<s
             collapse_env_report(&report)
         }
         "judge" => crate::stuck::probe_judge(&app, &req.model, &req.value).await,
+        "voice" => crate::voice::probe(&app, &req.value).await,
         other => (false, format!("unknown test '{other}'")),
     };
     Json(json!({ "ok": ok, "message": message }))

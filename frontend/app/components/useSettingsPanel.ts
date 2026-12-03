@@ -62,6 +62,7 @@ export function useSettingsPanel({
   const [saving, setSaving] = useState(false);
   const [saved, setSaved] = useState(false);
   const [judgeTestMsg, setJudgeTestMsg] = useState<string | null>(null);
+  const [voiceTestMsg, setVoiceTestMsg] = useState<string | null>(null);
   // Control-server's own version + update-available status (fetched on open; re-checked
   // on demand via the "Check for updates" button).
   const [serverStatus, setServerStatus] = useState<UpdateStatus | null>(null);
@@ -196,6 +197,18 @@ export function useSettingsPanel({
     }
   }
 
+  // Talk's test mints one Gemini token with the unsaved key. The model and voice it tests are
+  // the saved ones.
+  async function runVoiceTest() {
+    setVoiceTestMsg("testing…");
+    try {
+      const r = await testConfig("voice", draft?.judge.geminiKey || "");
+      setVoiceTestMsg(`${r.ok ? "✓" : "✗"} ${r.message}`);
+    } catch (e) {
+      setVoiceTestMsg(`✗ ${(e as Error).message}`);
+    }
+  }
+
   return {
     draft,
     onDraftChange: updateDraft,
@@ -218,5 +231,7 @@ export function useSettingsPanel({
     onRestartServer: () => void doRestart(),
     judgeTestMessage: judgeTestMsg,
     onTestJudge: runJudgeTest,
+    voiceTestMessage: voiceTestMsg,
+    onTestVoice: runVoiceTest,
   };
 }

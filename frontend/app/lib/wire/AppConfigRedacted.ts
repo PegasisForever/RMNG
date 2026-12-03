@@ -7,6 +7,7 @@ import type { DockerConfig } from "./DockerConfig";
 import type { JudgeConfig } from "./JudgeConfig";
 import type { PresetRedacted } from "./PresetRedacted";
 import type { SshConfig } from "./SshConfig";
+import type { VoiceConfig } from "./VoiceConfig";
 
 /**
  * The shape `GET /api/config` returns: the same structure as [`AppConfig`], each preset's
@@ -22,4 +23,4 @@ export type AppConfigRedacted = { setupComplete: boolean, docker: DockerConfig, 
 /**
  * Which GPT the stuck detector asks, and which Codex account pays for it.
  */
-judge: JudgeConfig, assistant: AssistantConfig, };
+judge: JudgeConfig, assistant: AssistantConfig, voice: VoiceConfig, };

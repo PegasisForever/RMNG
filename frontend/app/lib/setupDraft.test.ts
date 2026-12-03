@@ -28,6 +28,14 @@ function config(overrides: Partial<AppConfigRedacted> = {}): AppConfigRedacted {
     globalPrompt: "",
     judge: { provider: "codex", geminiKey: "" },
     assistant: { url: "", serverUrl: "" },
+    voice: {
+      enabled: true,
+      liveModel: "gemini-4-live",
+      voice: "",
+      languageCode: "",
+      tapOnlyDestructive: true,
+      spokenMarker: true,
+    },
     ...overrides,
   };
 }

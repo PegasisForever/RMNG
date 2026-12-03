@@ -437,6 +437,85 @@ pub struct CodexConfig {
     pub auto_reset: bool,
 }
 
+/// Talk: real-time voice conversations with Gemini Live from the watch
+/// (`POST /api/voice/session`). The Gemini API key is [`JudgeConfig::gemini_key`], whatever the
+/// judge's provider is. Nothing in it is secret, so the struct passes through the redacted view.
+///
+/// `PUT /api/config` keeps a stored string when it gets an empty one, so `voice` and
+/// `languageCode` read `default` and `auto` as unset. Those words are how Settings clears them.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export, export_to = "../../../frontend/app/lib/wire/")]
+pub struct VoiceConfig {
+    /// Off: `POST /api/voice/session` answers 409.
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+    /// The Live model id, without `models/`.
+    #[serde(default = "default_live_model")]
+    pub live_model: String,
+    /// A preset voice name, such as `Kore`. Empty or `default` leaves the model's own voice.
+    #[serde(default)]
+    pub voice: String,
+    /// A BCP-47 code, such as `en-US`, for the spoken language. Empty or `auto` lets the model
+    /// choose.
+    #[serde(default)]
+    pub language_code: String,
+    /// On (the default): an action on a session whose permission prompt runs a clearly
+    /// destructive command (`rm`, `sudo`, a force push and the like) takes a tap or double
+    /// pinch on the watch, never a spoken yes. A spoken refusal still works. Off: a spoken yes
+    /// and the countdown run it, and Gemini names the danger before it asks.
+    #[serde(default = "default_true")]
+    pub tap_only_destructive: bool,
+    /// On: text Talk sends to a session or the host agent starts with "(spoken on the watch)",
+    /// so the agent reads odd words as misheard speech.
+    #[serde(default = "default_true")]
+    pub spoken_marker: bool,
+}
+
+/// The Live model Talk uses unless the config names another.
+pub const DEFAULT_LIVE_MODEL: &str = "gemini-4-live";
+
+fn default_true() -> bool {
+    true
+}
+
+fn default_live_model() -> String {
+    DEFAULT_LIVE_MODEL.to_string()
+}
+
+impl Default for VoiceConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            live_model: default_live_model(),
+            voice: String::new(),
+            language_code: String::new(),
+            tap_only_destructive: true,
+            spoken_marker: true,
+        }
+    }
+}
+
+impl VoiceConfig {
+    /// The preset voice to ask for, or `None` for the model's own.
+    pub fn voice_name(&self) -> Option<&str> {
+        let v = self.voice.trim();
+        (!v.is_empty() && !v.eq_ignore_ascii_case("default")).then_some(v)
+    }
+
+    /// The language to ask for, or `None` to let the model choose.
+    pub fn language(&self) -> Option<&str> {
+        let v = self.language_code.trim();
+        (!v.is_empty() && !v.eq_ignore_ascii_case("auto")).then_some(v)
+    }
+
+    /// The model id to use: the configured one, else [`DEFAULT_LIVE_MODEL`].
+    pub fn model(&self) -> &str {
+        let m = self.live_model.trim().trim_start_matches("models/");
+        if m.is_empty() { DEFAULT_LIVE_MODEL } else { m }
+    }
+}
+
 /// The chat panel's assistant: a pi-web server that RMNG talks to over its HTTP API. Each clone
 /// gets one chat there, created on its first message. Both fields are plain addresses, so they
 /// pass through redaction verbatim. An empty `url` means no assistant: the chat panel refuses to
@@ -507,6 +586,9 @@ pub struct AppConfig {
     /// The chat panel's assistant (pi-web) and this server's address as it sees it.
     #[serde(default)]
     pub assistant: AssistantConfig,
+    /// Talk on the watch: the Live model, its voice and language.
+    #[serde(default)]
+    pub voice: VoiceConfig,
 }
 
 impl Default for AppConfig {
@@ -523,6 +605,7 @@ impl Default for AppConfig {
             global_prompt: default_global_prompt(),
             judge: JudgeConfig::default(),
             assistant: AssistantConfig::default(),
+            voice: VoiceConfig::default(),
         }
     }
 }
@@ -556,6 +639,7 @@ impl AppConfig {
             global_prompt: self.global_prompt.clone(),
             judge: self.judge.clone(),
             assistant: self.assistant.clone(),
+            voice: self.voice.clone(),
         }
     }
 }
@@ -584,6 +668,7 @@ pub struct AppConfigRedacted {
     /// Which GPT the stuck detector asks, and which Codex account pays for it.
     pub judge: JudgeConfig,
     pub assistant: AssistantConfig,
+    pub voice: VoiceConfig,
 }
 
 /// Response body for `PUT /api/config`: the redacted config after the merge.
@@ -822,6 +907,44 @@ mod tests {
         assert!(
             v.get("geminiKey").is_some(),
             "round-trips as camelCase: {v}"
+        );
+    }
+
+    /// A config written before Talk existed reads the defaults, and the clearing words read
+    /// as unset in any case.
+    #[test]
+    fn the_voice_block_defaults_and_reads_its_clearing_words() {
+        let c: AppConfig = serde_json::from_str("{}").unwrap();
+        assert!(c.voice.enabled);
+        assert_eq!(c.voice.model(), "gemini-4-live");
+        assert_eq!(c.voice.voice_name(), None);
+        assert_eq!(c.voice.language(), None);
+
+        let v = VoiceConfig {
+            enabled: false,
+            live_model: "models/gemini-3.8-live".into(),
+            voice: "Default".into(),
+            language_code: "AUTO".into(),
+            ..VoiceConfig::default()
+        };
+        assert_eq!(v.model(), "gemini-3.8-live");
+        assert_eq!(v.voice_name(), None);
+        assert_eq!(v.language(), None);
+        let v = VoiceConfig {
+            voice: " Kore ".into(),
+            language_code: "en-US".into(),
+            ..VoiceConfig::default()
+        };
+        assert_eq!(v.voice_name(), Some("Kore"));
+        assert_eq!(v.language(), Some("en-US"));
+
+        let r = AppConfig::default().redacted();
+        assert_eq!(
+            serde_json::to_value(&r.voice).unwrap(),
+            serde_json::json!({
+                "enabled": true, "liveModel": "gemini-4-live", "voice": "", "languageCode": "",
+                "tapOnlyDestructive": true, "spokenMarker": true
+            })
         );
     }
 

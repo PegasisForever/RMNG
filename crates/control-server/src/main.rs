@@ -48,6 +48,8 @@ mod stucklog;
 mod termplane;
 mod transcript;
 mod update;
+mod voice;
+mod voice_prompt;
 mod watch;
 mod web;
 mod webviewer;

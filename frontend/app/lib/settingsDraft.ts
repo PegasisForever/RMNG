@@ -17,6 +17,7 @@ import type { AppConfigRedacted } from "~/lib/wire/AppConfigRedacted";
 import type { GroupMember } from "~/lib/wire/GroupMember";
 import type { JudgeProvider } from "~/lib/wire/JudgeProvider";
 import type { SshConfig } from "~/lib/wire/SshConfig";
+import type { VoiceConfig } from "~/lib/wire/VoiceConfig";
 
 /** A named account pool: a name plus the member rows in its grid. One row per
  *  email: the row's scope tag (both/Claude/Codex) says which side it serves. */
@@ -67,6 +68,27 @@ export interface SettingsDraft {
   judge: { provider: JudgeProvider; geminiKey: string };
   /** The chat panel's assistant (a pi-web origin) and this server's address as it sees it. */
   assistant: { url: string; serverUrl: string };
+  /** Talk on the watch. `voice` and `languageCode` are blank for the model's own choice. */
+  voice: VoiceConfig;
+}
+
+/** The server reads these words as "unset" in `voice.voice` and `voice.languageCode`, because
+ *  a blank in a config patch keeps the stored value. */
+const VOICE_DEFAULT = "default";
+const LANGUAGE_AUTO = "auto";
+
+/** Talk's settings as the form edits them: the clearing words read as blank. */
+export function voiceDraftFrom(v: Partial<VoiceConfig> | undefined): VoiceConfig {
+  const blankIf = (s: string | undefined, word: string) =>
+    !s || s.trim().toLowerCase() === word ? "" : s;
+  return {
+    enabled: v?.enabled ?? true,
+    liveModel: v?.liveModel ?? "gemini-4-live",
+    voice: blankIf(v?.voice, VOICE_DEFAULT),
+    languageCode: blankIf(v?.languageCode, LANGUAGE_AUTO),
+    tapOnlyDestructive: v?.tapOnlyDestructive ?? true,
+    spokenMarker: v?.spokenMarker ?? true,
+  };
 }
 
 /** A blank preset row. The caller passes the pool it should point at (the first pool —
@@ -140,6 +162,8 @@ export function settingsDraftFrom(c: AppConfigRedacted): SettingsDraft {
       url: c.assistant?.url ?? "",
       serverUrl: c.assistant?.serverUrl ?? "",
     },
+    // An older server sends no voice block.
+    voice: voiceDraftFrom(c.voice),
   };
 }
 
@@ -206,6 +230,16 @@ export function settingsPatch(draft: SettingsDraft): Record<string, unknown> {
     // Judge key is verbatim like preset Linear keys: blank clears it.
     judge: { ...draft.judge },
     assistant: { url: draft.assistant.url.trim(), serverUrl: draft.assistant.serverUrl.trim() },
+    // A blank keeps the stored value on the server, so a cleared voice or language goes out
+    // as the word the server reads as unset. A blank model keeps the stored one.
+    voice: {
+      enabled: draft.voice.enabled,
+      liveModel: draft.voice.liveModel.trim(),
+      voice: draft.voice.voice.trim() || VOICE_DEFAULT,
+      languageCode: draft.voice.languageCode.trim() || LANGUAGE_AUTO,
+      tapOnlyDestructive: draft.voice.tapOnlyDestructive,
+      spokenMarker: draft.voice.spokenMarker,
+    },
     presets: draft.presets
       .filter((p) => p.name.trim())
       .map((p) => ({

@@ -263,6 +263,7 @@ fn project_session(
             Some(SessionPending {
                 tool: tool_name(t),
                 input: tool_input(t),
+                full: None,
             }),
         ),
         (Some(t), _) => (
@@ -2119,8 +2120,22 @@ pub(crate) async fn detail(
     AxPath((id, sid)): AxPath<(String, String)>,
     Query(q): Query<TailQuery>,
 ) -> Result<Json<SessionDetail>, HttpError> {
-    let (_, found) = session_of(&app, &id, &sid).await?;
-    let key = (id.clone(), found.view.id.clone());
+    detail_of(&app, &id, &sid, q.tail(), q.full())
+        .await
+        .map(Json)
+}
+
+/// The session `sid` of clone `id` with its newest `tail` records, and with `pending.full` set
+/// while it waits. What `GET /api/hosts/:id/sessions/:sid` answers, and what Talk reads.
+pub(crate) async fn detail_of(
+    app: &App,
+    id: &str,
+    sid: &str,
+    tail: usize,
+    full: bool,
+) -> Result<SessionDetail, HttpError> {
+    let (_, mut found) = session_of(app, id, sid).await?;
+    let key = (id.to_string(), found.view.id.clone());
     let recs = match join_tail(&app.sessions, &key) {
         Some((recs, _, _)) => recs,
         None => match found.transcript.clone() {
@@ -2132,10 +2147,69 @@ pub(crate) async fn detail(
             None => Vec::new(),
         },
     };
-    Ok(Json(SessionDetail {
+    if let (Some(pending), Some(path)) = (found.view.pending.as_mut(), found.transcript.clone()) {
+        let tool = pending.tool.clone();
+        // A read that fails or hangs leaves `full` unset: the hook's short input still stands.
+        pending.full = app
+            .sessions
+            .backfill_of(move || pending_full(&path, &tool))
+            .await
+            .flatten();
+    }
+    Ok(SessionDetail {
         session: found.view,
-        records: newest(&recs, q.tail(), q.full()),
-    }))
+        records: newest(&recs, tail.min(RING), full),
+    })
+}
+
+/// How much of a main transcript's end [`pending_full`] reads for the open call.
+const PENDING_WINDOW: u64 = 512 * 1024;
+/// The longest `pending.full`, in bytes.
+pub(crate) const PENDING_FULL_MAX: usize = 16 * 1024;
+
+/// The whole input of the newest `tool` call in the last [`PENDING_WINDOW`] of a transcript.
+fn pending_full(path: &Path, tool: &str) -> Option<String> {
+    use std::io::{Read, Seek, SeekFrom};
+    let mut f = std::fs::File::open(path).ok()?;
+    let len = f.metadata().ok()?.len();
+    let start = len.saturating_sub(PENDING_WINDOW);
+    f.seek(SeekFrom::Start(start)).ok()?;
+    let mut bytes = Vec::new();
+    f.take(PENDING_WINDOW).read_to_end(&mut bytes).ok()?;
+    newest_call_input(&String::from_utf8_lossy(&bytes), tool)
+}
+
+/// The input JSON of the newest Claude Code `tool_use` block named `tool` in `text`, a run of
+/// transcript lines, cut to [`PENDING_FULL_MAX`] bytes with `…`. The first line may be the tail
+/// of a longer one, which does not parse and is skipped.
+pub(crate) fn newest_call_input(text: &str, tool: &str) -> Option<String> {
+    let needle = format!("\"name\":\"{tool}\"");
+    text.lines().rev().find_map(|line| {
+        if !line.contains("\"tool_use\"") || !line.replace(": ", ":").contains(&needle) {
+            return None;
+        }
+        let v: Value = serde_json::from_str(line).ok()?;
+        let blocks = v.pointer("/message/content")?.as_array()?;
+        let input = blocks
+            .iter()
+            .rev()
+            .find(|b| b["type"] == "tool_use" && b["name"] == tool)?
+            .get("input")?
+            .to_string();
+        Some(clip_bytes(&input, PENDING_FULL_MAX))
+    })
+}
+
+/// `s` cut to at most `max` bytes on a character boundary, with `…` when cut.
+fn clip_bytes(s: &str, max: usize) -> String {
+    if s.len() <= max {
+        return s.to_string();
+    }
+    let mut cut = max.saturating_sub('…'.len_utf8());
+    while !s.is_char_boundary(cut) {
+        cut -= 1;
+    }
+    format!("{}…", &s[..cut])
 }
 
 /// `GET /api/hosts/:id/sessions/:sid/events`.
@@ -2202,6 +2276,47 @@ pub(crate) async fn events(
             .interval(Duration::from_secs(20))
             .text("ping"),
     ))
+}
+
+/// What a [`Follower`] sees: a new record (as `full=1` shows it), a changed session view, or
+/// the session's end.
+pub(crate) enum Followed {
+    Rec(Rec),
+    Session(Box<AgentSession>),
+    Gone,
+}
+
+/// One subscriber to a session's tail, for a server-side reader such as Talk's notes.
+pub(crate) struct Follower {
+    rx: broadcast::Receiver<TailEvent>,
+}
+
+impl Follower {
+    /// The next event. After [`Followed::Gone`] the tail is over.
+    pub(crate) async fn next(&mut self) -> Followed {
+        loop {
+            match self.rx.recv().await {
+                Ok(TailEvent::Rec(r)) => return Followed::Rec(r.project(true)),
+                Ok(TailEvent::Session(s)) => return Followed::Session(s),
+                Ok(TailEvent::Gone) | Err(broadcast::error::RecvError::Closed) => {
+                    return Followed::Gone;
+                }
+                Err(broadcast::error::RecvError::Lagged(_)) => continue,
+            }
+        }
+    }
+}
+
+/// Follow session `sid` of clone `id`: the session as the tailer last saw it, and a follower
+/// of its tail. The same 404, 409 and 503 as the event stream.
+pub(crate) async fn follow(
+    app: &App,
+    id: &str,
+    sid: &str,
+) -> Result<(AgentSession, Follower), HttpError> {
+    let (_, found) = session_of(app, id, sid).await?;
+    let (_, session, rx) = subscribe(app, id, &found).await?;
+    Ok((session, Follower { rx }))
 }
 
 /// `POST /api/hosts/:id/sessions/:sid/message`.
@@ -3503,6 +3618,55 @@ mod tests {
             got.tool.unwrap().input.as_deref(),
             Some("git push --force-with-lease")
         );
+    }
+
+    /// `pending.full` is the newest call of the pending tool, whole: every question and every
+    /// option description, which the hook's 400 characters cut off.
+    #[test]
+    fn the_full_pending_input_is_the_newest_call_of_its_tool() {
+        let ask = |q: &str| {
+            json!({"type": "assistant", "message": {"content": [
+                {"type": "text", "text": "One question first."},
+                {"type": "tool_use", "id": "t", "name": "AskUserQuestion", "input": {"questions": [
+                    {"question": q, "header": "DB", "multiSelect": false, "options": [
+                        {"label": "Postgres", "description": "x".repeat(300)},
+                        {"label": "SQLite", "description": "Single file"}]},
+                    {"question": "Second?", "options": [{"label": "Yes"}, {"label": "No"}]}]}}]}})
+            .to_string()
+        };
+        let other = json!({"type": "assistant", "message": {"content": [
+            {"type": "tool_use", "id": "b", "name": "Bash", "input": {"command": "ls"}}]}})
+        .to_string();
+        // The window's first line is cut and does not parse. The newest question wins.
+        let text = format!(
+            "e\":1}}\n{}\n{}\n{}\n",
+            ask("Old?"),
+            ask("Which database?"),
+            other
+        );
+        let got = newest_call_input(&text, "AskUserQuestion").unwrap();
+        let v: Value = serde_json::from_str(&got).unwrap();
+        assert_eq!(v["questions"][0]["question"], "Which database?");
+        assert_eq!(v["questions"][1]["options"][1]["label"], "No");
+        assert_eq!(
+            v["questions"][0]["options"][0]["description"]
+                .as_str()
+                .unwrap()
+                .len(),
+            300
+        );
+        assert_eq!(
+            newest_call_input(&text, "Bash").as_deref(),
+            Some(r#"{"command":"ls"}"#)
+        );
+        assert_eq!(newest_call_input(&text, "Write"), None);
+
+        let huge = json!({"type": "assistant", "message": {"content": [
+            {"type": "tool_use", "id": "w", "name": "Write", "input": {"content": "é".repeat(20_000)}}]}})
+        .to_string();
+        let got = newest_call_input(&huge, "Write").unwrap();
+        assert!(got.len() <= PENDING_FULL_MAX);
+        assert!(got.ends_with('…'));
     }
 
     // -----------------------------------------------------------------------------------

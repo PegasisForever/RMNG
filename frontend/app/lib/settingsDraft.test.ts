@@ -40,6 +40,14 @@ function config(overrides: Partial<AppConfigRedacted> = {}): AppConfigRedacted {
     globalPrompt: "prompt",
     judge: { provider: "codex", geminiKey: "" },
     assistant: { url: "", serverUrl: "" },
+    voice: {
+      enabled: true,
+      liveModel: "gemini-4-live",
+      voice: "",
+      languageCode: "",
+      tapOnlyDestructive: true,
+      spokenMarker: true,
+    },
     ...overrides,
   };
 }
@@ -63,6 +71,14 @@ type Patch = {
   }[];
   judge: { provider: string; geminiKey: string };
   assistant: { url: string; serverUrl: string };
+  voice: {
+    enabled: boolean;
+    liveModel: string;
+    voice: string;
+    languageCode: string;
+    tapOnlyDestructive: boolean;
+    spokenMarker: boolean;
+  };
 };
 
 const patch = (draft: ReturnType<typeof settingsDraftFrom>) =>
@@ -267,6 +283,51 @@ test("the judge key round-trips verbatim like a Linear key", () => {
   );
   expect(withKey.judge.provider).toBe("gemini");
   expect(patch(withKey).judge.geminiKey).toBe("K");
+});
+
+test("Talk's settings round-trip, and a cleared voice or language goes out as its clearing word", () => {
+  const seeded = settingsDraftFrom(
+    config({
+      voice: {
+        enabled: false,
+        liveModel: "gemini-3.8-live",
+        voice: "Kore",
+        languageCode: "en-US",
+        tapOnlyDestructive: false,
+        spokenMarker: false,
+      },
+    }),
+  );
+  expect(patch(seeded).voice).toEqual({
+    enabled: false,
+    liveModel: "gemini-3.8-live",
+    voice: "Kore",
+    languageCode: "en-US",
+    tapOnlyDestructive: false,
+    spokenMarker: false,
+  });
+
+  // The server stores the clearing words. The form shows them as blank.
+  const stored = settingsDraftFrom(
+    config({ voice: { ...config().voice, voice: "default", languageCode: "AUTO" } }),
+  );
+  expect(stored.voice.voice).toBe("");
+  expect(stored.voice.languageCode).toBe("");
+
+  const cleared = { ...seeded, voice: { ...seeded.voice, voice: " ", languageCode: "" } };
+  expect(patch(cleared).voice.voice).toBe("default");
+  expect(patch(cleared).voice.languageCode).toBe("auto");
+
+  // An older server sends no voice block: Talk's defaults.
+  const old = settingsDraftFrom(config({ voice: undefined as unknown as AppConfigRedacted["voice"] }));
+  expect(old.voice).toEqual({
+    enabled: true,
+    liveModel: "gemini-4-live",
+    voice: "",
+    languageCode: "",
+    tapOnlyDestructive: true,
+    spokenMarker: true,
+  });
 });
 
 test("the assistant addresses round-trip, trimmed", () => {

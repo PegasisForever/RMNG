@@ -43,6 +43,14 @@ export function makeAppConfig(
       "# Working in this clone\n\n(sample shared operating memory)\n",
     judge: { provider: "codex", geminiKey: "" },
     assistant: { url: "http://10.0.0.12:9999", serverUrl: "http://10.0.0.129:9000" },
+    voice: {
+      enabled: true,
+      liveModel: "gemini-4-live",
+      voice: "",
+      languageCode: "",
+      tapOnlyDestructive: true,
+      spokenMarker: true,
+    },
     ...overrides,
   };
 }
