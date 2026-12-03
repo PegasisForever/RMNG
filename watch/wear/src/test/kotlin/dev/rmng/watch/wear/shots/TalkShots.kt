@@ -132,7 +132,7 @@ class TalkShots {
     }
 
     @Test fun noKey() {
-        show(TalkUi(TalkData.target, phase = TalkPhase.FAILED, failure = TalkFailure("Set a Gemini key in RMNG Settings", "No Gemini API key is set", retry = false)))
+        show(TalkUi(TalkData.target, phase = TalkPhase.FAILED, failure = TalkFailure("Set up Vertex AI in RMNG Settings", "No Vertex AI service account is set", retry = false)))
         rule.frames("talk-error-key", 600)
     }
 
@@ -142,8 +142,8 @@ class TalkShots {
     }
 
     @Test fun connectionLost() {
-        show(TalkUi(TalkData.target, phase = TalkPhase.FAILED, failure = TalkFailure("Gemini unreachable", "Gemini refused the token (403): API key not valid. Please pass a valid API key.", retry = true)))
-        rule.frames("talk-error-gemini", 600)
+        show(TalkUi(TalkData.target, phase = TalkPhase.FAILED, failure = TalkFailure("Vertex AI unreachable", "Vertex AI refused the setup (403): Permission 'aiplatform.endpoints.predict' denied.", retry = true)))
+        rule.frames("talk-error-vertex", 600)
     }
 
     @Test fun ambientCall() = cycle("talk-ambient", TalkData.live.copy(turn = Turn.MODEL))
@@ -161,7 +161,7 @@ class TalkShots {
         rule.frames("talk-small-countdown", 1000)
         ui = TalkData.live.copy(card = TalkData.forcePush)
         rule.frames("talk-small-taponly", 400)
-        ui = TalkUi(TalkData.target, phase = TalkPhase.FAILED, failure = TalkFailure("Gemini unreachable", "Gemini refused the token (403): API key not valid", retry = true))
+        ui = TalkUi(TalkData.target, phase = TalkPhase.FAILED, failure = TalkFailure("Vertex AI unreachable", "Google refused the service account (400): invalid_grant", retry = true))
         rule.frames("talk-small-error", 400)
     }
 

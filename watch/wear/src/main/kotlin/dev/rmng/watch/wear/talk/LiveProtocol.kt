@@ -17,12 +17,13 @@ import kotlinx.serialization.json.putJsonArray
 import kotlinx.serialization.json.putJsonObject
 
 /**
- * The Gemini Live API's WebSocket messages, as `aistudio.google.com/api-reference/live`
- * names them (read 2026-12-03). Pure Kotlin: builds the client's JSON and parses the server's.
+ * The Live API's WebSocket messages, as Vertex AI names them
+ * (`google.cloud.aiplatform.v1beta1.LlmBidiService/BidiGenerateContent`). Pure Kotlin: builds
+ * the client's JSON and parses the server's.
  *
- * The token the server mints locks the model, the generation config, the system instruction
- * and the tools. The watch's own setup message carries the rest: session resumption, context
- * window compression, transcription and voice activity detection.
+ * The RMNG server writes the model, the generation config, the system instruction and the
+ * tools. The watch adds the rest to the setup message: session resumption, context window
+ * compression, transcription and voice activity detection.
  */
 object LiveProtocol {
     /** Input audio: 16-bit little-endian PCM at 16 kHz, mono, the rate Gemini takes natively. */
@@ -39,31 +40,29 @@ object LiveProtocol {
     data class Vad(val silenceDurationMs: Int = 700, val prefixPaddingMs: Int = 300)
 
     /**
-     * The first message on a connection. [handle] resumes a session, null starts one.
-     * [vocabulary] biases input transcription, from the server.
+     * The first message on a connection. [base] is the server's setup: every key in it is sent
+     * as it is, except the keys the watch writes, which replace the ones of the same name.
+     * [handle] resumes a session, null starts one. [vocabulary] biases input transcription,
+     * from the server.
      */
-    fun setup(model: String, handle: String?, vocabulary: List<String>, vad: Vad = Vad()): String =
-        buildJsonObject {
-            putJsonObject("setup") {
-                put("model", model)
-                putJsonObject("sessionResumption") { if (handle != null) put("handle", handle) }
-                // Lifts the 15-minute limit on audio sessions.
-                putJsonObject("contextWindowCompression") { putJsonObject("slidingWindow") {} }
-                putJsonObject("inputAudioTranscription") {
-                    if (vocabulary.isNotEmpty()) putJsonArray("customVocabulary") { vocabulary.forEach { add(JsonPrimitive(it)) } }
-                }
-                putJsonObject("outputAudioTranscription") {}
-                putJsonObject("realtimeInputConfig") {
-                    putJsonObject("automaticActivityDetection") {
-                        put("silenceDurationMs", vad.silenceDurationMs)
-                        put("prefixPaddingMs", vad.prefixPaddingMs)
-                    }
+    fun setup(base: JsonObject, handle: String?, vocabulary: List<String>, vad: Vad = Vad()): String {
+        val own = buildJsonObject {
+            putJsonObject("sessionResumption") { if (handle != null) put("handle", handle) }
+            // Lifts the 15-minute limit on audio sessions.
+            putJsonObject("contextWindowCompression") { putJsonObject("slidingWindow") {} }
+            putJsonObject("inputAudioTranscription") {
+                if (vocabulary.isNotEmpty()) putJsonArray("customVocabulary") { vocabulary.forEach { add(JsonPrimitive(it)) } }
+            }
+            putJsonObject("outputAudioTranscription") {}
+            putJsonObject("realtimeInputConfig") {
+                putJsonObject("automaticActivityDetection") {
+                    put("silenceDurationMs", vad.silenceDurationMs)
+                    put("prefixPaddingMs", vad.prefixPaddingMs)
                 }
             }
-        }.toString()
-
-    /** Marks a pause in the audio stream of more than a second, which flushes cached audio. */
-    fun audioStreamEnd(): String = """{"realtimeInput":{"audioStreamEnd":true}}"""
+        }
+        return buildJsonObject { put("setup", JsonObject(base + own)) }.toString()
+    }
 
     /**
      * A user turn of text. With [turnComplete] false the model reads it as context and does

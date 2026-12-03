@@ -17,6 +17,7 @@ import type { AppConfigRedacted } from "~/lib/wire/AppConfigRedacted";
 import type { GroupMember } from "~/lib/wire/GroupMember";
 import type { JudgeProvider } from "~/lib/wire/JudgeProvider";
 import type { SshConfig } from "~/lib/wire/SshConfig";
+import type { VertexConfigRedacted } from "~/lib/wire/VertexConfigRedacted";
 import type { VoiceConfig } from "~/lib/wire/VoiceConfig";
 
 /** A named account pool: a name plus the member rows in its grid. One row per
@@ -68,26 +69,68 @@ export interface SettingsDraft {
   judge: { provider: JudgeProvider; geminiKey: string };
   /** The chat panel's assistant (a pi-web origin) and this server's address as it sees it. */
   assistant: { url: string; serverUrl: string };
-  /** Talk on the watch. `voice` and `languageCode` are blank for the model's own choice. */
+  /** Talk on the watch. `liveModel` is blank for the server's default model, `voice` and
+   *  `languageCode` for the model's own choice. */
   voice: VoiceConfig;
+  /** Talk's Google Cloud credential and where its calls run. */
+  vertex: VertexDraft;
 }
 
-/** The server reads these words as "unset" in `voice.voice` and `voice.languageCode`, because
- *  a blank in a config patch keeps the stored value. */
+/** Vertex AI, as the form edits it. The service account key is write-only, like a preset's
+ *  Linear key: `serviceAccount` starts blank, meaning "keep the stored key", and only holds a
+ *  key the operator pastes. The server never sends the key back, so the `key*` fields carry
+ *  what the stored key names. */
+export interface VertexDraft {
+  /** A pasted key file (JSON). Blank keeps the stored key. */
+  serviceAccount: string;
+  /** The operator clicked Remove: the save removes the stored key. A pasted key wins. */
+  removeKey: boolean;
+  /** A key is stored, whether it parses or not. */
+  keySet: boolean;
+  /** The stored key's `client_email`. Blank when none is stored or it does not parse. */
+  keyEmail: string;
+  /** The stored key's `project_id`. */
+  keyProject: string;
+  /** Blank: the key's own project. */
+  project: string;
+  /** Blank: the server's default region (`us-central1`). */
+  location: string;
+}
+
+/** The server reads these words as "unset" in `voice.liveModel`, `voice.voice`,
+ *  `voice.languageCode`, `vertex.project` and `vertex.location`, because a blank in a config
+ *  patch keeps the stored value. */
 const VOICE_DEFAULT = "default";
 const LANGUAGE_AUTO = "auto";
+/** The server reads this word in `vertex.serviceAccount` as "remove the stored key". */
+const KEY_REMOVE = "none";
+
+const blankIf = (s: string | undefined, word: string) =>
+  !s || s.trim().toLowerCase() === word ? "" : s;
 
 /** Talk's settings as the form edits them: the clearing words read as blank. */
 export function voiceDraftFrom(v: Partial<VoiceConfig> | undefined): VoiceConfig {
-  const blankIf = (s: string | undefined, word: string) =>
-    !s || s.trim().toLowerCase() === word ? "" : s;
   return {
     enabled: v?.enabled ?? true,
-    liveModel: v?.liveModel ?? "gemini-4-live",
+    liveModel: blankIf(v?.liveModel, VOICE_DEFAULT),
     voice: blankIf(v?.voice, VOICE_DEFAULT),
     languageCode: blankIf(v?.languageCode, LANGUAGE_AUTO),
     tapOnlyDestructive: v?.tapOnlyDestructive ?? true,
     spokenMarker: v?.spokenMarker ?? true,
+  };
+}
+
+/** Vertex AI as the form edits it. The key field always starts blank: the server never sends
+ *  the key, and a save re-seeds from here, so a pasted key leaves the form once it is saved. */
+export function vertexDraftFrom(v: Partial<VertexConfigRedacted> | undefined): VertexDraft {
+  return {
+    serviceAccount: "",
+    removeKey: false,
+    keySet: v?.serviceAccountSet ?? false,
+    keyEmail: v?.serviceAccountEmail ?? "",
+    keyProject: v?.serviceAccountProject ?? "",
+    project: blankIf(v?.project, VOICE_DEFAULT),
+    location: blankIf(v?.location, VOICE_DEFAULT),
   };
 }
 
@@ -162,8 +205,9 @@ export function settingsDraftFrom(c: AppConfigRedacted): SettingsDraft {
       url: c.assistant?.url ?? "",
       serverUrl: c.assistant?.serverUrl ?? "",
     },
-    // An older server sends no voice block.
+    // An older server sends no voice or vertex block.
     voice: voiceDraftFrom(c.voice),
+    vertex: vertexDraftFrom(c.vertex),
   };
 }
 
@@ -230,16 +274,17 @@ export function settingsPatch(draft: SettingsDraft): Record<string, unknown> {
     // Judge key is verbatim like preset Linear keys: blank clears it.
     judge: { ...draft.judge },
     assistant: { url: draft.assistant.url.trim(), serverUrl: draft.assistant.serverUrl.trim() },
-    // A blank keeps the stored value on the server, so a cleared voice or language goes out
-    // as the word the server reads as unset. A blank model keeps the stored one.
+    // A blank keeps the stored value on the server, so a cleared model, voice or language
+    // goes out as the word the server reads as unset.
     voice: {
       enabled: draft.voice.enabled,
-      liveModel: draft.voice.liveModel.trim(),
+      liveModel: draft.voice.liveModel.trim() || VOICE_DEFAULT,
       voice: draft.voice.voice.trim() || VOICE_DEFAULT,
       languageCode: draft.voice.languageCode.trim() || LANGUAGE_AUTO,
       tapOnlyDestructive: draft.voice.tapOnlyDestructive,
       spokenMarker: draft.voice.spokenMarker,
     },
+    vertex: vertexPatch(draft.vertex),
     presets: draft.presets
       .filter((p) => p.name.trim())
       .map((p) => ({
@@ -267,4 +312,23 @@ export function settingsPatch(draft: SettingsDraft): Record<string, unknown> {
             : p.dockerfile,
       })),
   };
+}
+
+/** The vertex part of a save. The key goes out only when the operator pasted one (or removes
+ *  the stored one): a blank keeps the stored key. A cleared project or location goes out as
+ *  the word the server reads as unset. */
+function vertexPatch(v: VertexDraft): VertexConfigPatch {
+  const pasted = v.serviceAccount.trim();
+  return {
+    serviceAccount: pasted || (v.removeKey ? KEY_REMOVE : ""),
+    project: v.project.trim() || VOICE_DEFAULT,
+    location: v.location.trim() || VOICE_DEFAULT,
+  };
+}
+
+/** What a save sends for `vertex`: only the fields the operator edits. */
+interface VertexConfigPatch {
+  serviceAccount: string;
+  project: string;
+  location: string;
 }

@@ -21,7 +21,7 @@ import org.junit.Test
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class LiveClientTest {
-    private class FakeSocket(val url: String, val listener: LiveSocketListener) : LiveSocket {
+    private class FakeSocket(val url: String, val headers: Map<String, String>, val listener: LiveSocketListener) : LiveSocket {
         val sent = mutableListOf<String>()
         var queue = 0L
         var closedWith: Int? = null
@@ -50,20 +50,25 @@ class LiveClientTest {
             return (setup["sessionResumption"] as JsonObject)["handle"]?.toString()?.trim('"')
         }
 
+        /** The `Authorization` header it opened with. */
+        val auth get() = headers["Authorization"]
+
         fun texts(): List<String> = sent.filter { it.startsWith("{\"clientContent\"") }
     }
 
     private class FakeConnector : LiveConnector {
         val sockets = mutableListOf<FakeSocket>()
-        override fun connect(url: String, listener: LiveSocketListener): LiveSocket = FakeSocket(url, listener).also { sockets += it }
+        override fun connect(url: String, headers: Map<String, String>, listener: LiveSocketListener): LiveSocket =
+            FakeSocket(url, headers, listener).also { sockets += it }
         val last get() = sockets.last()
     }
 
     private fun voice(token: String, expiresAt: String = "1970-01-01T00:30:00Z") = VoiceSession(
         token = token,
-        wsUrl = "wss://example/BidiGenerateContentConstrained",
-        model = "models/gemini-4-live",
+        wsUrl = WS_URL,
+        model = MODEL,
         expiresAt = expiresAt,
+        setup = SETUP,
         vocabulary = listOf("Postgres"),
         opening = "[watch] Start.",
         state = VoiceState(),
@@ -80,8 +85,8 @@ class LiveClientTest {
                 mintError?.let { throw it }
                 minted++
                 VoiceSession(
-                    token = "auth_tokens/t${minted + 1}", wsUrl = "wss://example/BidiGenerateContentConstrained",
-                    model = "models/gemini-4-live", expiresAt = "1970-01-01T01:00:00Z", opening = "[watch] Start.", state = VoiceState(),
+                    token = "ya29.t${minted + 1}", wsUrl = WS_URL, model = MODEL, expiresAt = "1970-01-01T01:00:00Z",
+                    setup = SETUP, opening = "[watch] Start.", state = VoiceState(),
                 )
             },
             clock = { scope.testScheduler.currentTime },
@@ -111,13 +116,19 @@ class LiveClientTest {
     @Test
     fun aCallOpensWithTheTokenThenSendsTheSetupAndTheOpeningOnce() = runTest {
         val h = Harness(this)
-        h.start(voice("auth_tokens/a b"))
+        h.start(voice("ya29.a1"))
         val s = h.connector.last
-        assertEquals("wss://example/BidiGenerateContentConstrained?access_token=auth_tokens%2Fa+b", s.url)
+        assertEquals("the URL holds no credential", WS_URL, s.url)
+        assertEquals(mapOf("Authorization" to "Bearer ya29.a1"), s.headers)
         assertEquals(LiveClient.State.Connecting(resume = false), h.client.state.value)
         h.ready()
         assertEquals(LiveClient.State.Ready(resumed = false), h.client.state.value)
         assertNull(s.setupHandle())
+        // The first message is the server's setup with the watch's keys added.
+        val setup = Json.parseToJsonElement(s.sent.first()).jsonObject["setup"]!!.jsonObject
+        assertEquals(SETUP["systemInstruction"], setup["systemInstruction"])
+        assertEquals(SETUP["model"], setup["model"])
+        assertEquals(JsonObject(emptyMap()), setup["sessionResumption"])
         assertEquals(listOf(LiveProtocol.clientContent("[watch] Start.", true)), s.texts())
         h.server("""{"serverContent":{"outputTranscription":{"text":"Hi."},"turnComplete":true}}""")
         assertEquals(listOf(LiveEvent.OutputTranscript("Hi."), LiveEvent.TurnComplete), h.events)
@@ -127,7 +138,7 @@ class LiveClientTest {
     @Test
     fun goAwayWhileIdleResumesOnTheNewestResumableHandleWithTheSameToken() = runTest {
         val h = Harness(this)
-        h.start(voice("auth_tokens/t1"))
+        h.start(voice("ya29.t1"))
         h.ready()
         h.server("""{"sessionResumptionUpdate":{"newHandle":"h1","resumable":true}}""")
         // Not resumable: the handle stays h1.
@@ -136,7 +147,7 @@ class LiveClientTest {
         h.server("""{"goAway":{"timeLeft":"10s"}}""")
         assertEquals(1000, first.closedWith)
         assertEquals(2, h.connector.sockets.size)
-        assertTrue(h.connector.last.url.endsWith("access_token=auth_tokens%2Ft1"))
+        assertEquals("Bearer ya29.t1", h.connector.last.auth)
         assertEquals(0, h.minted)
         h.ready()
         assertEquals("h1", h.connector.last.setupHandle())
@@ -153,7 +164,7 @@ class LiveClientTest {
     @Test
     fun goAwayDuringATurnWaitsForTheTurnOrTheDeadline() = runTest {
         val h = Harness(this)
-        h.start(voice("auth_tokens/t1"))
+        h.start(voice("ya29.t1"))
         h.ready()
         h.server("""{"sessionResumptionUpdate":{"newHandle":"h1","resumable":true}}""")
         h.server("""{"serverContent":{"outputTranscription":{"text":"So the"}}}""")
@@ -178,7 +189,7 @@ class LiveClientTest {
     @Test
     fun aDropWithoutAHandleStartsFreshOnANewToken() = runTest {
         val h = Harness(this)
-        h.start(voice("auth_tokens/t1"))
+        h.start(voice("ya29.t1"))
         h.ready()
         h.connector.last.drop()
         runCurrent()
@@ -186,7 +197,7 @@ class LiveClientTest {
         advanceTimeBy(600)
         runCurrent()
         assertEquals(1, h.minted)
-        assertTrue(h.connector.last.url.endsWith("auth_tokens%2Ft2"))
+        assertEquals("Bearer ya29.t2", h.connector.last.auth)
         h.ready()
         assertNull(h.connector.last.setupHandle())
         assertEquals(LiveClient.State.Ready(resumed = false), h.client.state.value)
@@ -197,7 +208,7 @@ class LiveClientTest {
     @Test
     fun aResumeThatFailsFallsBackToAFreshStart() = runTest {
         val h = Harness(this)
-        h.start(voice("auth_tokens/t1"))
+        h.start(voice("ya29.t1"))
         h.ready()
         h.server("""{"sessionResumptionUpdate":{"newHandle":"h1","resumable":true}}""")
         h.connector.last.drop()
@@ -220,7 +231,7 @@ class LiveClientTest {
     @Test
     fun theTokenIsRenewedBeforeItExpiresAndTheSessionResumesOnIt() = runTest {
         val h = Harness(this)
-        h.start(voice("auth_tokens/t1", expiresAt = "1970-01-01T00:30:00Z"))
+        h.start(voice("ya29.t1", expiresAt = "1970-01-01T00:30:00Z"))
         h.ready()
         h.server("""{"sessionResumptionUpdate":{"newHandle":"h9","resumable":true}}""")
         advanceTimeBy(24 * 60_000L)
@@ -229,7 +240,7 @@ class LiveClientTest {
         advanceTimeBy(60_001)
         runCurrent()
         assertEquals(1, h.minted)
-        assertTrue(h.connector.last.url.endsWith("auth_tokens%2Ft2"))
+        assertEquals("Bearer ya29.t2", h.connector.last.auth)
         h.connector.last.open()
         runCurrent()
         assertEquals("h9", h.connector.last.setupHandle())
@@ -239,7 +250,7 @@ class LiveClientTest {
     @Test
     fun aSlowLinkIsReportedAndAStalledOneDropsAudio() = runTest {
         val h = Harness(this)
-        h.start(voice("auth_tokens/t1"))
+        h.start(voice("ya29.t1"))
         assertFalse("no live socket before the setup completes", h.client.sendAudio("frame"))
         h.ready()
         val s = h.connector.last
@@ -267,7 +278,7 @@ class LiveClientTest {
     @Test
     fun closeReleasesTheSocketAndNothingReconnects() = runTest {
         val h = Harness(this)
-        h.start(voice("auth_tokens/t1"))
+        h.start(voice("ya29.t1"))
         h.ready()
         val s = h.connector.last
         h.client.close()
@@ -285,7 +296,7 @@ class LiveClientTest {
     @Test
     fun repeatedFailuresEndTheCallWithTheReason() = runTest {
         val h = Harness(this)
-        h.start(voice("auth_tokens/t1"))
+        h.start(voice("ya29.t1"))
         repeat(4) {
             h.connector.last.drop()
             advanceTimeBy(2_100)
@@ -298,7 +309,7 @@ class LiveClientTest {
     @Test
     fun aServerThatClosesRightAfterTheSetupStillEndsTheCall() = runTest {
         val h = Harness(this)
-        h.start(voice("auth_tokens/t1"))
+        h.start(voice("ya29.t1"))
         repeat(4) {
             h.ready()
             h.connector.last.drop()
@@ -312,7 +323,7 @@ class LiveClientTest {
     @Test
     fun aConnectionThatStaysUpStartsTheReconnectCountOver() = runTest {
         val h = Harness(this)
-        h.start(voice("auth_tokens/t1"))
+        h.start(voice("ya29.t1"))
         repeat(4) {
             h.ready()
             advanceTimeBy(30_001)
@@ -329,12 +340,20 @@ class LiveClientTest {
     @Test
     fun aSetupThatNeverCompletesCountsAsAFailure() = runTest {
         val h = Harness(this)
-        h.start(voice("auth_tokens/t1"))
+        h.start(voice("ya29.t1"))
         h.connector.last.open()
         advanceTimeBy(10_001)
         runCurrent()
         assertTrue(h.connector.sockets.first().cancelled)
         assertTrue(h.client.state.value is LiveClient.State.Reconnecting)
         h.client.close()
+    }
+
+    private companion object {
+        const val WS_URL = "wss://example/ws/google.cloud.aiplatform.v1beta1.LlmBidiService/BidiGenerateContent"
+        const val MODEL = "projects/p/locations/l/publishers/google/models/gemini-4-live"
+        val SETUP: JsonObject = Json.parseToJsonElement(
+            """{"model":"$MODEL","systemInstruction":{"parts":[{"text":"Be brief."}]},"tools":[]}""",
+        ).jsonObject
     }
 }

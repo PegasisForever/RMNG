@@ -439,8 +439,8 @@ The line at the top of Settings shows the path in use, such as `Live via <phone 
 ### Voice test
 
 The Voice test checks the watch's audio and network for Talk, and opens one real Gemini Live
-call. It needs a Gemini API key on the server (Settings, LLM, Talk on the watch) and at least one
-live agent session in the fleet. The call talks about that session, a waiting one first.
+call on Vertex AI. It needs a Vertex AI service account on the server (Settings, LLM, Talk on the
+watch) and at least one live agent session in the fleet. The call talks about that session, a waiting one first.
 
 1. Open Settings and tap **Voice test** at the end.
 2. Tap **Run** for the watch's default network, or **Run on Wi-Fi** to ask for Wi-Fi first.
@@ -787,10 +787,13 @@ needing you before its turn. Only the first one posted makes a sound.
 
 ## Talk
 
-Talk is a voice call with Gemini Live about one session. Gemini reads the session's question and
-recent work from the server, explains it in a few words, and talks it through with you. It acts
-on the session only after you agree, and only through the watch's checks. It needs a Gemini API
-key on the server (Settings, LLM, Talk on the watch).
+Talk is a voice call with Gemini Live on Vertex AI about one session. Gemini reads the session's
+question and recent work from the server, explains it in a few words, and talks it through with
+you. It acts on the session only after you agree, and only through the watch's checks. It needs a
+Vertex AI service account on the server (Settings, LLM, Talk on the watch, and
+[API.md](API.md#vertex-ai-credentials)). The watch never gets the account's key. It gets a Google
+access token that works for at most one hour, and connects to Vertex AI with it over its own
+network.
 
 ### Start a call
 
@@ -861,15 +864,15 @@ Wi-Fi request and the wake lock are released at once.
 
 | The screen says | Why | What to do |
 | --- | --- | --- |
-| Set a Gemini key in RMNG Settings | The server has no Gemini API key | Add it in the web app's Settings, then start again |
+| Set up Vertex AI in RMNG Settings | The server has no Vertex AI service account, or its key, project or location is not usable. The server's line follows | Fix it in the web app's Settings, press Test Talk, then start again |
 | Talk is off in RMNG Settings | Talk is turned off on the server | Turn it on in the web app's Settings |
-| Gemini unreachable | The server could not get a token from Google. Google's first line follows | Try again |
+| Vertex AI unreachable | The server could not get an access token from Google, or Google refused the service account. Google's line follows | Try again. If Google refused the account, check its key and role in Settings |
 | Can't reach RMNG | The token request did not reach the server | Check the path on the fleet screen, then Try again |
 | Session not found | The server has no such clone or session | Close, then pick the session again on the fleet screen |
 | Talk did not start | The server answered with another error, such as an archived clone, or the request outran the phone relay's 15 seconds. The server's line follows | If Try again shows, try again. Otherwise fix what the line says |
 | Update the RMNG server | The server is older than Talk and has no `/api/voice` routes. It answers HTTP 405 | Deploy the server from the same release as the watch app |
 | Microphone unavailable | Another app holds the mic, or the mic stopped | Try again |
-| Connection lost | The connection to Gemini dropped and did not come back after 3 tries in a row. A connection that stays up 30 seconds starts the count over | Try again |
+| Connection lost | The connection to Gemini dropped and did not come back after 3 tries in a row. A connection that stays up 30 seconds starts the count over. Vertex AI also closes the connection this way when it refuses the token, the model or the setup | Try again. If it happens at once every time, press Test Talk in the web app's Settings to see Google's reason |
 
 While the call reconnects, the captions say "Reconnecting". "Slow connection" means the audio
 backs up on the way out, over half a second of it. Past 2 seconds, the watch drops your audio
@@ -883,7 +886,8 @@ screen off. The watch asks for no Live Update or Ongoing Activity.
 
 To save the watch's battery and CPU, the watch does no audio processing of its own beyond the
 platform's echo canceler and noise suppressor. It records at 16 kHz and plays at 24 kHz with no
-resampling. It sends 40 ms frames and leaves voice detection to Gemini. The call asks for Wi-Fi and waits
+resampling. It sends 40 ms frames and leaves voice detection to Gemini. It sends no
+`audioStreamEnd` when the mic closes, because Vertex AI does not take that message. The call asks for Wi-Fi and waits
 up to 3 seconds for it. With Wi-Fi it keeps that request for the whole call, so Wi-Fi stays up
 with the screen off. Without Wi-Fi, or once Wi-Fi goes, it reconnects over the default network.
 Nothing of Talk runs when no call does.
@@ -1041,10 +1045,16 @@ screenshot tests on that machine. These are unchecked:
   shows the brief once the phone swaps it in.
 - **Voice and sound.** The microphone prompt, the in-app recognizer and its fallbacks, and the
   timing of the read aloud highlight.
-- **Voice test and Talk.** Nothing has opened a Gemini Live session yet. The token request, the
-  setup message and the client's reconnects are checked against Google's documentation and a
-  fake WebSocket only. Unchecked: the field mask Google accepts, binary or text frames from
-  Google, the resumption of a session on a newer token, and everything the Voice test measures.
+- **Voice test and Talk.** Nothing has opened a Gemini Live session on Vertex AI with a real
+  service account yet, because none was available. Checked against Google: the server's signed
+  JWT reaches Google's token service and is read (a made-up account gets "account not found"),
+  and the Live endpoint reads the `Authorization: Bearer` header (a made-up token gets close
+  code 1008). The token request, the setup message and the client's reconnects are otherwise
+  checked against Google's documentation, Google's google-genai SDK and fakes only. Unchecked:
+  whether Vertex AI takes every setup field (`behavior: BLOCKING` on the tools,
+  `customVocabulary`), binary or text frames from Vertex AI, the resumption of a session on a
+  newer token, and everything the Voice test measures. Test Talk in Settings checks the setup
+  fields with a real account.
 - **A Talk call.** The call has run only against a fake Gemini link, fake audio and a fake
   server in unit tests, and its screen in Robolectric. Unchecked on a watch: capture and
   playback through `AudioRecord` and `AudioTrack`, where the voice track plays (speaker or a

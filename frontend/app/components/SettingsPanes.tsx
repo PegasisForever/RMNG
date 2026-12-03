@@ -289,12 +289,9 @@ function LlmPane({
 
       <SettingsVoiceSection
         voice={draft.voice}
-        geminiKey={draft.judge.geminiKey}
-        showKey={draft.judge.provider !== "gemini"}
+        vertex={draft.vertex}
         onVoiceChange={(v) => onDraftChange("voice", v)}
-        onGeminiKeyChange={(v) =>
-          onDraftChange("judge", { ...draft.judge, geminiKey: v })
-        }
+        onVertexChange={(v) => onDraftChange("vertex", v)}
         onTest={onTestVoice}
         testMessage={voiceTestMessage}
       />

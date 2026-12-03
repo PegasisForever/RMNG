@@ -106,9 +106,6 @@ class AudioEngineTest {
         override fun frame(json: String) {
             frames += json
         }
-        override fun micClosed() {
-            marks += "closed"
-        }
         override fun micOpened() {
             marks += "opened"
         }
@@ -145,7 +142,7 @@ class AudioEngineTest {
         val r = Rig()
         r.engine.play(pcm(100))
         r.engine.captureStep()
-        assertEquals(listOf("closed"), r.sink.marks)
+        assertEquals(emptyList<String>(), r.sink.marks)
         assertEquals("nothing goes out over the model's voice", 0, r.sink.frames.size)
 
         // Under the prebuffer: nothing plays until the turn ends.
@@ -159,7 +156,7 @@ class AudioEngineTest {
         r.out.played = 2_400
         r.now = 1_000
         r.engine.playStep(0)
-        assertEquals(listOf("closed", "drained"), r.sink.marks)
+        assertEquals(listOf("drained"), r.sink.marks)
         assertFalse(r.engine.modelSpeaking)
 
         r.now = 1_100
@@ -167,7 +164,7 @@ class AudioEngineTest {
         assertEquals("the tail keeps it shut", 0, r.sink.frames.size)
         r.now = 1_260
         r.engine.captureStep()
-        assertEquals(listOf("closed", "drained", "opened"), r.sink.marks)
+        assertEquals(listOf("drained", "opened"), r.sink.marks)
         assertEquals(1, r.sink.frames.size)
     }
 
@@ -199,7 +196,7 @@ class AudioEngineTest {
         assertFalse(r.engine.modelSpeaking)
         assertTrue(r.out.events.containsAll(listOf("pause", "flush")))
         r.engine.captureStep()
-        assertEquals(listOf("closed", "opened"), r.sink.marks)
+        assertEquals(listOf("opened"), r.sink.marks)
         assertEquals(1, r.sink.frames.size)
     }
 

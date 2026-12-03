@@ -516,11 +516,13 @@ Ports, the data directory, the clone socket and the Docker socket are constants 
 | `groups` | `CloneGroup[]` | `[]` | the single named account-pool list (Claude + Codex members mixed); a clone binds at most one pool, each rotator side only sees its own provider members (not secret) |
 | `agent_playbook` | string | shipped default | the person's ticket procedure and app quirks for the assistant (how to drive a desktop is the assistant's own knowledge), sent with the preset's append in the `[From RMNG]` header of each new assistant chat's first message (see [API.md](API.md#per-clone-assistant-chat)); nothing is written into the clone. Seeded from [agent-playbook.md](../crates/wire/src/agent-playbook.md); editable in Settings; **non-secret** (passes through the redacted view); applies to the next new chat |
 | `judge` | `JudgeConfig` | `gpt-5.6-luna` | working-vs-stuck detection: `codexModel` (default `gpt-5.6-luna`) and `codexEmail` (`null` = the first imported Codex account). No credential of its own: the calls run on that account's ChatGPT plan, using the token the server already holds to run its clones. Nothing secret, so the whole struct passes through the redacted view. No Codex account imported ⇒ no clone is ever reported `working` (see [monitorState](API.md#monitorstate)). Settings → Agents |
-| `voice` | `VoiceConfig` | see below | Talk on the watch: a voice call with Gemini Live about one session (see [API.md](API.md#voice-talk)). Uses `judge.geminiKey`, whatever the judge's provider is. Nothing secret, so the struct passes through the redacted view. Settings → LLM |
+| `voice` | `VoiceConfig` | see below | Talk on the watch: a voice call with Gemini Live on Vertex AI about one session (see [API.md](API.md#voice-talk)). Nothing secret, so the struct passes through the redacted view. Settings → LLM |
+| `vertex` | `VertexConfig` | see below | the Google Cloud service account, project and location Talk reaches Vertex AI with (see [API.md](API.md#vertex-ai-credentials)). The key is the one field `GET /api/config` withholds. Settings → LLM |
 | `assistant` | `AssistantConfig` | `{url: "", serverUrl: ""}` | the chat panel's assistant: `url` is the pi-web origin, `serverUrl` this server's web API origin as the assistant reaches it (written into each new chat's first message for `rmng --server`). Empty `url` ⇒ the chat panel refuses to send; empty `serverUrl` ⇒ it refuses to start a new chat. Plain addresses, so the struct passes through the redacted view. Settings → Presets → Assistant |
 
 - **`VoiceConfig`**: `enabled` (default `true`. Off, `POST /api/voice/session` answers 409),
-  `liveModel` (default `gemini-4-live`, without `models/`), `voice` (a preset voice name such as
+  `liveModel` (the Vertex AI model id. Empty or `default`: `gemini-3.8-live`. A
+  `models/` or `.../publishers/google/models/` prefix is dropped), `voice` (a preset voice name such as
   `Kore`. Empty or `default` keeps the model's own), `languageCode` (a BCP-47 code such as
   `en-US`. Empty or `auto` lets the model choose, and a set code also pins the language in the
   system instruction), `tapOnlyDestructive` (default `true`: an action on a session whose
@@ -529,7 +531,12 @@ Ports, the data directory, the clone socket and the Docker socket are constants 
   cannot see its command), and `spokenMarker` (default `true`: text Talk sends to a session or the
   host agent starts with `(spoken on the watch)`, so the agent reads odd words as misheard
   speech). `PUT /api/config` keeps a stored string when it gets an empty one, which is why
-  `default` and `auto` are the words that clear `voice` and `languageCode`.
+  `default` and `auto` are the words that clear `liveModel`, `voice` and `languageCode`.
+- **`VertexConfig`**: `serviceAccount` (the JSON key file of a service account with the role
+  Vertex AI User, verbatim. Secret: `GET /api/config` sends `""` and adds
+  `serviceAccountEmail`, `serviceAccountProject` and `serviceAccountSet` instead. `none`
+  removes it), `project` (empty or `default`: the key's `project_id`) and `location` (empty or
+  `default`: `us-central1`; also `us` or `eu`).
 - **`DockerConfig`** (no secret, so the whole struct passes through the redacted view):
   `hostname_prefix` (`"pega-"`, editable in Settings → prepended to derived clone hostnames;
   carried from the retired `proxmox.hostname_prefix` on migration), `clone_cpus` (`16` —

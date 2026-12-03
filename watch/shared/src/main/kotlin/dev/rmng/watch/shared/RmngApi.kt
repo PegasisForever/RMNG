@@ -58,8 +58,9 @@ interface RmngApi {
     suspend fun activate(clone: String)
 
     /**
-     * POST /api/voice/session: a Gemini Live token locked to the context of session [sid], with
-     * the [tools] the watch implements. The fakes of the other screens need not implement it.
+     * POST /api/voice/session: a Google access token and the setup for a Gemini Live call on
+     * Vertex AI about session [sid], with the [tools] the watch implements. The fakes of the
+     * other screens need not implement it.
      */
     suspend fun voiceSession(clone: String, sid: String, tools: List<String>): VoiceSession =
         throw UnsupportedOperationException("voiceSession")

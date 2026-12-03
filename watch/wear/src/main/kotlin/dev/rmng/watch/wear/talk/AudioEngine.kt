@@ -19,9 +19,6 @@ interface AudioSink {
     /** One encoded 40 ms frame of mic audio, for [LiveLink.sendAudio]. */
     fun frame(json: String)
 
-    /** The mic gate closed while the model speaks or the call is paused, for [LiveLink.audioStreamEnd]. */
-    fun micClosed()
-
     /** The mic gate opened again after the model's audio played out (half duplex). */
     fun micOpened()
 
@@ -327,7 +324,6 @@ class AudioEngine(
                 if (closedForModel) sink.micOpened()
             } else {
                 closedForModel = gate.heldByModel()
-                sink.micClosed()
             }
         }
         if (open && n > 0) sink.frame(encoder.encode(frame, n))

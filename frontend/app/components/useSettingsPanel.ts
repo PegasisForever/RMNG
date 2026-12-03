@@ -197,12 +197,12 @@ export function useSettingsPanel({
     }
   }
 
-  // Talk's test mints one Gemini token with the unsaved key. The model and voice it tests are
-  // the saved ones.
+  // Talk's test opens one Vertex AI Live session with the pasted, unsaved service account key
+  // (blank: the stored key). The project, location and model it tests are the saved ones.
   async function runVoiceTest() {
     setVoiceTestMsg("testing…");
     try {
-      const r = await testConfig("voice", draft?.judge.geminiKey || "");
+      const r = await testConfig("voice", draft?.vertex.serviceAccount.trim() || "");
       setVoiceTestMsg(`${r.ok ? "✓" : "✗"} ${r.message}`);
     } catch (e) {
       setVoiceTestMsg(`✗ ${(e as Error).message}`);

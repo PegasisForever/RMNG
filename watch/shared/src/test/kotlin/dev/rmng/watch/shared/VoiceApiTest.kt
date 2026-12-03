@@ -3,6 +3,9 @@ package dev.rmng.watch.shared
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.runBlocking
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -30,14 +33,25 @@ class VoiceApiTest {
     @Test
     fun aVoiceSessionPostsItsToolsAndParsesTheReply() = runBlocking {
         val t = Recorder(
-            """{"token":"auth_tokens/t1","wsUrl":"wss://x/BidiGenerateContentConstrained","model":"models/gemini-4-live",
-            "expiresAt":"2026-12-03T00:30:00Z","newSessionExpiresAt":"2026-12-03T00:01:00Z",
+            """{"token":"ya29.t1","wsUrl":"wss://us-central1-aiplatform.googleapis.com/ws/x/BidiGenerateContent",
+            "model":"projects/p/locations/us-central1/publishers/google/models/gemini-4-live",
+            "expiresAt":"2026-12-03T00:30:00Z",
+            "setup":{"model":"projects/p/locations/us-central1/publishers/google/models/gemini-4-live",
+              "generationConfig":{"responseModalities":["AUDIO"]},"systemInstruction":{"parts":[{"text":"Be brief."}]},
+              "tools":[{"functionDeclarations":[{"name":"get_session"}]}]},
             "tools":["get_session","confirm_action"],"vocabulary":["Postgres"],"opening":"[watch] Start.",
             "messagePrefix":"(spoken on the watch) ","hostTaskPrefix":"About the session.\n","state":$state,"later":1}""",
         )
         val s = RmngApiClient(t).voiceSession("c 1", "s1", listOf("get_session", "confirm_action"))
         assertEquals("""POST /api/voice/session {"clone":"c 1","sid":"s1","tools":["get_session","confirm_action"]}""", t.calls.single())
-        assertEquals("auth_tokens/t1", s.token)
+        assertEquals("ya29.t1", s.token)
+        assertEquals("wss://us-central1-aiplatform.googleapis.com/ws/x/BidiGenerateContent", s.wsUrl)
+        assertEquals("2026-12-03T00:30:00Z", s.expiresAt)
+        assertEquals(setOf("model", "generationConfig", "systemInstruction", "tools"), s.setup.keys)
+        assertEquals(
+            "Be brief.",
+            s.setup["systemInstruction"]!!.jsonObject["parts"]!!.jsonArray[0].jsonObject["text"]!!.jsonPrimitive.content,
+        )
         assertEquals("(spoken on the watch) ", s.messagePrefix)
         assertEquals(listOf("Postgres", "SQLite"), s.state.options)
         assertTrue(s.state.asksQuestion)

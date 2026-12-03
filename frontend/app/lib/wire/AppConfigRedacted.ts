@@ -7,6 +7,7 @@ import type { DockerConfig } from "./DockerConfig";
 import type { JudgeConfig } from "./JudgeConfig";
 import type { PresetRedacted } from "./PresetRedacted";
 import type { SshConfig } from "./SshConfig";
+import type { VertexConfigRedacted } from "./VertexConfigRedacted";
 import type { VoiceConfig } from "./VoiceConfig";
 
 /**
@@ -15,12 +16,17 @@ import type { VoiceConfig } from "./VoiceConfig";
  * those keys the redaction is a direction rather than a mask, and `PUT /api/config` takes
  * each one as write-only. Powers the Settings UI.
  *
- * Nothing in it is withheld. Every credential the server holds is either a preset's Linear
- * key, which the browser needs, or an account token that lives in its own store rather than
- * in the config.
+ * One thing is withheld: the Vertex AI service account key, which only the server uses
+ * ([`VertexConfigRedacted`]). Every other credential the server holds is either a preset's
+ * Linear key, which the browser needs, the judge's Gemini key, or an account token that lives
+ * in its own store rather than in the config.
  */
 export type AppConfigRedacted = { setupComplete: boolean, docker: DockerConfig, claude: ClaudeConfig, codex: CodexConfig, groups: Array<CloneGroup>, presets: Array<PresetRedacted>, ssh: SshConfig, agentPlaybook: string, globalPrompt: string, 
 /**
  * Which GPT the stuck detector asks, and which Codex account pays for it.
  */
-judge: JudgeConfig, assistant: AssistantConfig, voice: VoiceConfig, };
+judge: JudgeConfig, assistant: AssistantConfig, voice: VoiceConfig, 
+/**
+ * The service account key is left out: only its account and project show.
+ */
+vertex: VertexConfigRedacted, };

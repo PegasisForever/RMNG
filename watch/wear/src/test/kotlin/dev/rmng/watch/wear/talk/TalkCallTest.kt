@@ -54,7 +54,6 @@ class TalkCallTest {
         var closed = false
         val texts = mutableListOf<Pair<String, Boolean>>()
         val responses = mutableListOf<FunctionResponse>()
-        var streamEnds = 0
         var frames = 0
 
         override fun start(first: VoiceSession) {
@@ -63,10 +62,6 @@ class TalkCallTest {
         }
         override fun sendAudio(frame: String): Boolean {
             frames++
-            return true
-        }
-        override fun audioStreamEnd(): Boolean {
-            streamEnds++
             return true
         }
         override fun sendText(text: String, turnComplete: Boolean): Boolean {
@@ -158,7 +153,7 @@ class TalkCallTest {
         override suspend fun voiceSession(clone: String, sid: String, tools: List<String>): VoiceSession {
             mints++
             mintError?.let { throw it }
-            return VoiceSession(token = "t$mints", wsUrl = "w", model = "m", messagePrefix = "(spoken on the watch) ", state = state)
+            return VoiceSession(token = "t$mints", wsUrl = "w", model = "m", setup = JsonObject(emptyMap()), messagePrefix = "(spoken on the watch) ", state = state)
         }
         override suspend fun voiceRead(clone: String, sid: String, what: VoiceReadKind, count: Int?, includeTools: Boolean) = VoiceRead("text for $what", state)
         override fun voiceEvents(clone: String, sid: String): Flow<SseEvent> = notes.receiveAsFlow()
@@ -268,20 +263,28 @@ class TalkCallTest {
         assertEquals(listOf(Haptic.TICK), r.haptics)
     }
 
-    @Test fun noGeminiKeyShowsWhereToSetItAndOffersNoRetry() = runTest {
+    @Test fun noVertexAccountShowsWhereToSetItAndOffersNoRetry() = runTest {
         val r = Rig(this, question)
-        r.api.mintError = RmngHttpException(409, "no Gemini API key is set", "/api/voice/session")
+        r.api.mintError = RmngHttpException(409, "no Vertex AI service account is set", "/api/voice/session")
         r.call.start()
         runCurrent()
         assertEquals(TalkPhase.FAILED, r.ui.phase)
-        assertEquals(TalkFailure("Set a Gemini key in RMNG Settings", "No Gemini API key is set", retry = false), r.ui.failure)
+        assertEquals(TalkFailure("Set up Vertex AI in RMNG Settings", "No Vertex AI service account is set", retry = false), r.ui.failure)
         assertNull("no link opens", r.link.started)
         assertEquals(1, r.platform.released)
         assertEquals(1, r.stopped)
         assertEquals(listOf(Haptic.HEAVY), r.haptics)
     }
 
-    @Test fun anArchivedCloneDoesNotAskForAGeminiKey() {
+    @Test fun aBrokenVertexKeyAlsoAsksForTheSetup() {
+        val f = TalkCall.failureOf(RmngHttpException(409, "the Vertex AI service account key is not valid JSON", "/api/voice/session"))
+        assertEquals("Set up Vertex AI in RMNG Settings", f.title)
+        assertFalse(f.retry)
+        val g = TalkCall.failureOf(RmngHttpException(409, "the service account key has no private_key", "/api/voice/session"))
+        assertEquals("Set up Vertex AI in RMNG Settings", g.title)
+    }
+
+    @Test fun anArchivedCloneDoesNotAskForVertexAi() {
         val f = TalkCall.failureOf(RmngHttpException(409, "clone 'x' is archived; unarchive it first", "/api/voice/session"))
         assertEquals("Talk did not start", f.title)
         assertTrue(f.detail!!.contains("archived"))
@@ -292,11 +295,15 @@ class TalkCallTest {
 
     @Test fun aGoogleFailureOffersRetry() = runTest {
         val r = Rig(this, question)
-        r.api.mintError = RmngHttpException(502, "Gemini refused the token (403): API key not valid", "/api/voice/session")
+        r.api.mintError = RmngHttpException(502, "Google refused the service account (400): invalid_grant", "/api/voice/session")
         r.call.start()
         runCurrent()
-        assertEquals("Gemini unreachable", r.ui.failure?.title)
+        assertEquals("Vertex AI unreachable", r.ui.failure?.title)
         assertTrue(r.ui.failure!!.retry)
+        for (line in listOf("Vertex AI unreachable: timeout", "Vertex AI refused the token (403): permission denied")) {
+            val f = TalkCall.failureOf(RmngHttpException(502, line, "/api/voice/session"))
+            assertEquals(TalkFailure("Vertex AI unreachable", line, retry = true), f)
+        }
         assertEquals("Can't reach RMNG", TalkCall.failureOf(IOException("timeout")).title)
     }
 
@@ -359,14 +366,12 @@ class TalkCallTest {
         assertEquals(Turn.NONE, r.ui.turn)
     }
 
-    @Test fun theMicGateTalksToTheLink() = runTest {
+    @Test fun micFramesGoToTheLinkAndTheGateTicksOpen() = runTest {
         val r = live()
         val sink = r.platform.sink!!
         sink.frame("{}")
-        sink.micClosed()
         sink.micOpened()
         assertEquals(1, r.link.frames)
-        assertEquals(1, r.link.streamEnds)
         assertEquals(listOf(Haptic.TICK, Haptic.TICK), r.haptics)
     }
 

@@ -74,7 +74,7 @@ disk; `/` is its shell, `/app` the app), the JSON control API, two SSE streams, 
 | GET | `/api/watch/events` | The summary on change, plus named `attention` and `brief` events | 200 SSE |
 | POST | `/api/hosts/:id/seen` | Clear a clone's unread flag without selecting it | 204 |
 | POST | `/api/clones/:id/mute` | Mute or unmute one clone | 204 |
-| POST | `/api/voice/session` | A Gemini Live token locked to one session's context, for Talk on the watch | 200 `VoiceSession` |
+| POST | `/api/voice/session` | A Vertex AI Live setup for one session and a short-lived access token, for Talk on the watch | 200 `VoiceSession` |
 | POST | `/api/voice/read` | A Talk read tool's answer, as text for the model | 200 `{text,state}` |
 | GET | `/api/voice/events?clone=&sid=` | Notes for the model while a Talk call lasts | 200 SSE |
 | GET | `/api/hosts/:id/screenshot.jpg` | One monitor as a JPEG fitted to a box | 200 `image/jpeg` |
@@ -986,7 +986,10 @@ the first message of each new assistant chat — non-secret; a preset's optional
 append rides along in each `presets` row), `assistant` (`{url, serverUrl}`: the chat panel's
 pi-web server and this server's address as that assistant reaches it),
 the Claude/Codex poll config, and the single account-pool list `groups` (names +
-member emails only — no credentials, so they pass through unredacted). An empty pool list
+member emails only — no credentials, so they pass through unredacted). One field is withheld:
+`vertex.serviceAccount`, the Vertex AI service account key Talk uses, is always `""`. In its
+place `vertex` carries `serviceAccountEmail` and `serviceAccountProject` (the stored key's
+`client_email` and `project_id`, empty when it does not parse) and `serviceAccountSet`. An empty pool list
 normalizes to one `Default` pool on save. See
 [PROTOCOL.md](PROTOCOL.md#config-schema) for the schema.
 
@@ -997,7 +1000,8 @@ Returns the redacted config. A wizard-finish
 flip (`setupComplete` false → true) materializes the lazy `rmng` network here; a failure is
 non-fatal and echoed as `networkWarning`. Merge rules: an **empty string keeps** the stored
 value; a non-empty string replaces it; `presets` rows merge by name (blank `linearKey` keeps
-the stored one); `groups` is replaced **wholesale** (the pool editor always
+the stored one); `vertex.serviceAccount` takes a key file's JSON text, and `none` removes the
+stored key; `vertex.project`, `vertex.location` and `voice.liveModel` read `default` as unset; `groups` is replaced **wholesale** (the pool editor always
 posts the full list, so an omitted pool is a deletion and `[]` normalizes to one empty
 `Default` pool). A save whose patch touches `groups` deletes imported accounts the new list
 leaves unclaimed (an account in zero groups is removed; the save fails 400 if a clone pins it).
@@ -1013,7 +1017,7 @@ so the verdict is about the field they are looking at rather than about the stor
 | --- | --- | --- |
 | `docker` | re-runs the Docker self-setup probe and collapses the environment report (daemon reachable, sock mount, render node) into one verdict. The row-by-row breakdown is `GET /api/setup/env` | neither |
 | `judge` | puts one real stuck-detection question to GPT, which exercises the account lookup, the token refresh, the endpoint and the model name together | `value` = the account email (blank = the first imported), `model` = the GPT model |
-| `voice` | mints one Talk token for the saved `voice.liveModel` with a short fixed instruction and every tool declaration Talk can send, which exercises the key, the model name, the voice settings and the tool schemas together. Nothing is spoken and no Live session opens | `value` = an unsaved Gemini key (blank = `judge.geminiKey`) |
+| `voice` | gets an access token from the service account key, then opens one Vertex AI Live session with the saved `vertex.project`, `vertex.location` and `voice.liveModel`. It sends a short fixed instruction, every tool declaration Talk can send, and the fields the watch adds, then waits up to 15 s for `setupComplete` and closes. This exercises the key, the account's role, the project, the location, the model name, the voice settings and the whole setup message together. Nothing is spoken | `value` = an unsaved service account key, as JSON (blank = the stored `vertex.serviceAccount`) |
 
 ---
 
@@ -1396,15 +1400,45 @@ does not change `selected`.
 
 ## Voice (Talk)
 
-Talk is a real-time voice call on the watch with Gemini Live about one agent session. The server
-does all the context work: it reads the session, writes what the model reads, and mints a
-short-lived Gemini token. The watch opens the Live WebSocket itself with that token, streams
-audio, runs the model's tool calls, and forwards the server's strings. The Gemini API key is
-`judge.geminiKey`, whatever the judge's provider is. The watch never gets it, only the token.
-`GET /api/config` returns it verbatim, like preset Linear keys. Handlers are in
-[voice.rs](../crates/control-server/src/voice.rs). Everything the model reads is written in
+Talk is a real-time voice call on the watch with Gemini Live on Vertex AI about one agent
+session. The server does all the context work: it reads the session, writes the Live setup
+(model, generation config, system instruction and tools), and gets a short-lived Google access
+token from its Vertex AI service account. The watch opens the Live WebSocket itself with that
+token, sends the setup with its own fields added, streams audio, runs the model's tool calls,
+and forwards the server's strings. Handlers are in
+[voice.rs](../crates/control-server/src/voice.rs) and Google's side in
+[vertex.rs](../crates/control-server/src/vertex.rs). Everything the model reads is written in
 [voice_prompt.rs](../crates/control-server/src/voice_prompt.rs), and the shapes are in
 [crates/wire/src/voice.rs](../crates/wire/src/voice.rs).
+
+### Vertex AI credentials
+
+Talk does not use `judge.geminiKey` or any API key. Vertex AI has no ephemeral tokens, and an
+API key (an AI Studio key, or an Express mode key that starts with `AQ.`) does not expire, so the
+server must not give one to the watch. The server keeps a service account key and gives the
+watch only access tokens made from it:
+
+| Config field | Notes |
+| --- | --- |
+| `vertex.serviceAccount` | the JSON key file of a Google Cloud service account, verbatim. Write-only (see `GET /api/config`) |
+| `vertex.project` | the project the calls run in and bill to. Empty: the key's `project_id` |
+| `vertex.location` | `us-central1` when empty. Also `us` or `eu` (multi-region), or another region where the model runs |
+| `voice.liveModel` | the Vertex AI model id. Empty: `gemini-3.8-live` |
+
+Set up the account once, in the Google Cloud project:
+
+1. Enable the Vertex AI API (`aiplatform.googleapis.com`).
+2. Create a service account for Talk only, and give it the role Vertex AI User
+   (`roles/aiplatform.user`) on the project. Give it no other role: a token that leaks from a
+   watch can then do no more than call Vertex AI, until it expires.
+3. Create a JSON key for it, and paste the file in Settings, LLM, Talk on the watch. Then press
+   Test Talk (`POST /api/config/test` with `what: "voice"`).
+
+The server signs a JWT with the key (RS256, `iss` the key's `client_email`, scope
+`https://www.googleapis.com/auth/cloud-platform`) and trades it at the key's `token_uri`
+(`https://oauth2.googleapis.com/token`) for an access token, which Google makes for one hour.
+It keeps the newest token and hands it out while it has 15 minutes or more left, so the token
+service is called about once an hour.
 
 Every route answers 404, 409 and 503 as the session routes do.
 
@@ -1413,8 +1447,9 @@ Every route answers 404, 409 and 503 as the session routes do.
 Body `{ "clone": string, "sid": string, "tools": string[] }`. `tools` names the tools the watch
 implements.
 
-1. It answers 409 `Talk is turned off in Settings` when `voice.enabled` is false, and 409
-   `no Gemini API key is set` without a key.
+1. It answers 409 `Talk is turned off in Settings` when `voice.enabled` is false, 409
+   `no Vertex AI service account is set` without a key, and 409 `Vertex AI: ...` when the key
+   does not parse, names no project and Settings names none, or the location is not a location.
 2. It reads the session with its newest 20 records and `pending.full`, the clone row, and the
    host agent's chat.
 3. It asks the judge model, at the same time and for at most 3 s each, for one spoken sentence
@@ -1431,22 +1466,18 @@ implements.
 5. It declares the tools the watch named that the server knows and that can work on this
    session: `propose_answer` and `propose_approve` for Claude Code only, `propose_host_task`
    and `get_host_chat` only when `assistant.url` is set. Every tool is `BLOCKING`.
-6. It mints the token with `POST https://generativelanguage.googleapis.com/v1beta/auth_tokens`
-   and the `x-goog-api-key` header: `uses` 1, `expireTime` now plus 30 minutes,
-   `newSessionExpireTime` now plus 60 s, `bidiGenerateContentSetup` with the model, the
-   generation config (audio out, the configured voice and language), the system instruction and
-   the tools, and a `fieldMask` of those fields. With a mask, Google takes the masked fields from
-   the token and the rest from the watch's own setup message, so the watch sets session
-   resumption, transcription, voice activity detection and context window compression. A refusal
-   answers 502 `Gemini refused the token (<status>): <Google's first line>`, and a network
-   failure 502 `Gemini unreachable: ...`.
+6. It gets an access token, at the same time as the briefs (see
+   [Vertex AI credentials](#vertex-ai-credentials)). A refusal answers 502
+   `Google refused the service account (<status>): <error>: <description>`, and a network
+   failure 502 `Vertex AI unreachable: ...`. A private key that does not load answers 409.
 
 | `VoiceSession` field | Notes |
 | --- | --- |
-| `token` | Google's `auth_tokens/...` name |
-| `wsUrl` | `wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContentConstrained`. The watch adds `?access_token=<token>` |
-| `model` | `models/<voice.liveModel>`, which the watch's setup message names too |
-| `expiresAt`, `newSessionExpiresAt` | RFC 3339 |
+| `token` | a Google OAuth 2 access token of the service account. The watch sends it as `Authorization: Bearer <token>` on the WebSocket upgrade |
+| `wsUrl` | `wss://<host>/ws/google.cloud.aiplatform.v1beta1.LlmBidiService/BidiGenerateContent`, with no credential in it. The host is `<location>-aiplatform.googleapis.com`, or `aiplatform.<us\|eu>.rep.googleapis.com` for a multi-region |
+| `model` | `projects/<project>/locations/<location>/publishers/google/models/<voice.liveModel>` |
+| `expiresAt` | RFC 3339: when the token expires. A connection that is open goes on after it. The watch gets a new session 5 minutes before it and moves to it with its resumption handle |
+| `setup` | the server's part of the first message's `setup` object: `model`, `generationConfig` (audio out, the configured voice and language), `systemInstruction` and `tools`. The watch adds `sessionResumption`, `contextWindowCompression`, `inputAudioTranscription`, `outputAudioTranscription` and `realtimeInputConfig`, and sends `{"setup": ...}` |
 | `tools` | the declared tools |
 | `vocabulary` | titles and option labels, at most 100, for `inputAudioTranscription.customVocabulary` |
 | `opening` | the first user turn the watch sends after `setupComplete`, starting with `[watch]` |
@@ -1454,8 +1485,9 @@ implements.
 | `hostTaskPrefix` | goes before every job Talk hands to the host agent: a line naming the session, then the marker |
 | `state` | `VoiceState`, below |
 
-The reply is a few KB at most, far under the phone relay's 90,000-byte cap. Each judge brief,
-including a Codex token refresh, runs within 3 s, and the mint within 7 s. The session read
+The reply is about 20 KB at most (the setup is about 15 KB of it), far under the phone relay's
+90,000-byte cap. Each judge brief, including a Codex token refresh, runs within 3 s, and the
+token request, when the kept token is too old, within 7 s. The session read
 before them has no budget of its own beyond the 10 s of each transcript read, so a slow read
 can push the request past the phone relay's 15 s. The watch then shows "Talk did not start"
 with Try again.

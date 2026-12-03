@@ -1,9 +1,12 @@
-//! Talk: the watch's real-time voice conversations with Gemini Live (`/api/voice/*`).
+//! Talk: the watch's real-time voice conversations with Gemini Live on Vertex AI
+//! (`/api/voice/*`).
 //!
-//! The server mints a Gemini ephemeral token that locks the model, the system instruction and
-//! the tools, and the watch opens the Live WebSocket with it. The watch runs Gemini's tool
-//! calls. Every read goes through `POST /api/voice/read`, which answers with text the server has
-//! already cut to a size worth speaking, so the watch never fetches or trims transcripts.
+//! The server writes the Live setup (model, generation config, system instruction and tools)
+//! and gets a short-lived Google access token from its Vertex AI service account. The watch
+//! opens the Live WebSocket with the token, sends that setup with its own fields added, and
+//! runs Gemini's tool calls. Every read goes through `POST /api/voice/read`, which answers
+//! with text the server has already cut to a size worth speaking, so the watch never fetches
+//! or trims transcripts.
 //!
 //! Serde-only, like [`crate::session`].
 
@@ -17,7 +20,7 @@ use crate::session::{AgentKind, SendVia, SessionStatus};
 pub struct VoiceSessionRequest {
     pub clone: String,
     pub sid: String,
-    /// The tool names the watch implements. The token declares those the server knows too.
+    /// The tool names the watch implements. The setup declares those the server knows too.
     #[serde(default)]
     pub tools: Vec<String>,
 }
@@ -26,18 +29,21 @@ pub struct VoiceSessionRequest {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct VoiceSession {
-    /// The ephemeral token: Google's `auth_tokens/...` name.
+    /// A Google OAuth 2 access token of the server's service account. The watch sends it as
+    /// `Authorization: Bearer <token>` when it opens [`Self::ws_url`].
     pub token: String,
-    /// The constrained Live endpoint without the token. The watch adds
-    /// `?access_token=<token>`.
+    /// The Vertex AI Live endpoint, `wss://<location host>/ws/google.cloud.aiplatform.v1beta1.
+    /// LlmBidiService/BidiGenerateContent`. It carries no credential.
     pub ws_url: String,
-    /// `models/<id>`, the model the token locks. The watch's own setup message names it too.
+    /// `projects/<project>/locations/<location>/publishers/google/models/<id>`, as in `setup`.
     pub model: String,
-    /// RFC 3339. The token stops working for messages after this.
+    /// RFC 3339. The token stops working after this. A connection that is open goes on.
     pub expires_at: String,
-    /// RFC 3339. No new session can start on the token after this.
-    pub new_session_expires_at: String,
-    /// The tools the token declares, a subset of what the watch asked for.
+    /// The server's part of the first message's `setup` object: `model`, `generationConfig`,
+    /// `systemInstruction` and `tools`. The watch adds session resumption, context window
+    /// compression, transcription and voice activity detection, and sends it.
+    pub setup: serde_json::Value,
+    /// The tools `setup` declares, a subset of what the watch asked for.
     pub tools: Vec<String>,
     /// Words to bias input transcription toward: titles and option labels.
     pub vocabulary: Vec<String>,
@@ -50,7 +56,7 @@ pub struct VoiceSession {
     /// Put before the text of every job Talk hands to the host agent: names the session, and
     /// carries the spoken marker when it is on.
     pub host_task_prefix: String,
-    /// The session as it stood when the token was minted.
+    /// The session as it stood when the setup was written.
     pub state: VoiceState,
 }
 

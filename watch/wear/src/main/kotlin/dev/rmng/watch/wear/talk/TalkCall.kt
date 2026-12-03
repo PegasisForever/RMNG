@@ -368,10 +368,6 @@ class TalkCall(
             link?.sendAudio(json)
         }
 
-        override fun micClosed() {
-            link?.audioStreamEnd()
-        }
-
         override fun micOpened() {
             if (!stopped) haptics(Haptic.TICK)
         }
@@ -695,10 +691,13 @@ class TalkCall(
                 // The server's other 409s, such as an archived clone, carry their own line.
                 409 -> when {
                     "turned off" in why -> TalkFailure("Talk is off in RMNG Settings", why, retry = false)
-                    "gemini api key" in why.lowercase() -> TalkFailure("Set a Gemini key in RMNG Settings", why, retry = false)
+                    // No Vertex AI service account is set, or its key is broken.
+                    why.lowercase().let { "service account" in it || "vertex" in it } ->
+                        TalkFailure("Set up Vertex AI in RMNG Settings", why, retry = false)
                     else -> TalkFailure("Talk did not start", why, retry = false)
                 }
-                502 -> TalkFailure("Gemini unreachable", why, retry = true)
+                // Vertex AI or Google's token service did not answer, or refused the server.
+                502 -> TalkFailure("Vertex AI unreachable", why, retry = true)
                 404 -> TalkFailure("Session not found", why, retry = false)
                 // A server older than Talk has no /api/voice routes, and its web app answers a POST with 405.
                 405 -> TalkFailure("Update the RMNG server", why, retry = false)

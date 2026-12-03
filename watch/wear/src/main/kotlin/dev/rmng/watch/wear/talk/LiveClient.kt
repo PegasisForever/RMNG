@@ -1,7 +1,6 @@
 package dev.rmng.watch.wear.talk
 
 import dev.rmng.watch.shared.VoiceSession
-import java.net.URLEncoder
 import java.time.Instant
 import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.CoroutineScope
@@ -39,7 +38,8 @@ interface LiveSocketListener {
 }
 
 fun interface LiveConnector {
-    fun connect(url: String, listener: LiveSocketListener): LiveSocket
+    /** Opens [url] with [headers] on the upgrade request. */
+    fun connect(url: String, headers: Map<String, String>, listener: LiveSocketListener): LiveSocket
 }
 
 /**
@@ -47,9 +47,10 @@ fun interface LiveConnector {
  * should use with `Network.socketFactory`, so the RMNG transport keeps its own choice.
  */
 class OkHttpLiveConnector(private val client: OkHttpClient) : LiveConnector {
-    override fun connect(url: String, listener: LiveSocketListener): LiveSocket {
+    override fun connect(url: String, headers: Map<String, String>, listener: LiveSocketListener): LiveSocket {
+        val request = Request.Builder().url(url).apply { headers.forEach { (k, v) -> header(k, v) } }.build()
         val ws = client.newWebSocket(
-            Request.Builder().url(url).build(),
+            request,
             object : WebSocketListener() {
                 override fun onOpen(webSocket: WebSocket, response: Response) = listener.onOpen()
                 override fun onMessage(webSocket: WebSocket, text: String) = listener.onMessage(text)
@@ -84,7 +85,6 @@ interface LiveLink {
     val events: Flow<LiveEvent>
     fun start(first: VoiceSession)
     fun sendAudio(frame: String): Boolean
-    fun audioStreamEnd(): Boolean
     fun sendText(text: String, turnComplete: Boolean): Boolean
     fun sendToolResponse(responses: List<FunctionResponse>): Boolean
     fun close()
@@ -93,12 +93,15 @@ interface LiveLink {
 /**
  * One Talk call's connection to Gemini Live, across reconnects.
  *
- * - It opens the constrained endpoint with the server's token, sends the watch's setup, and
- *   after `setupComplete` sends the server's opening turn once per fresh session.
+ * - It opens the Vertex AI endpoint with the server's Google access token in the
+ *   `Authorization` header, sends the server's setup with the watch's keys added, and after
+ *   `setupComplete` sends the server's opening turn once per fresh session.
  * - It keeps the newest resumable handle. On `goAway` it moves to a new connection with that
  *   handle once the model is not mid-turn, and no later than [Config.goAwayMarginMs] before the
- *   deadline. On a dropped connection it resumes with the handle, or starts fresh on a new token
- *   when it has none. A resume does not use the token up, a fresh session does.
+ *   deadline. On a dropped connection it resumes with the handle, or starts fresh when it has
+ *   none. A resume keeps the current token while it has more than a minute left. A fresh
+ *   session always mints a new one, with the server's current setup and opening. An
+ *   access token is not used up by a connection: one token can open many.
  * - [Config.refreshLeadMs] before the token expires it mints a new one and resumes on it.
  * - It gives up after [Config.maxReconnects] reconnects in a row. The count starts over only
  *   once a connection has stayed Ready for [Config.stableMs], so a server that accepts the setup
@@ -113,7 +116,7 @@ interface LiveLink {
 class LiveClient(
     private val connector: LiveConnector,
     private val scope: CoroutineScope,
-    /** Mints a new token: the server's `POST /api/voice/session`. */
+    /** Mints a new session and access token: the server's `POST /api/voice/session`. */
     private val mint: suspend () -> VoiceSession,
     private val clock: () -> Long = System::currentTimeMillis,
     private val config: Config = Config(),
@@ -184,7 +187,7 @@ class LiveClient(
     @Volatile private var closing = false
     private val timers = mutableListOf<Job>()
 
-    /** Opens the call on [first], the token the caller minted. */
+    /** Opens the call on [first], the session the caller minted. */
     override fun start(first: VoiceSession) {
         check(loop == null) { "already started" }
         session = first
@@ -228,9 +231,6 @@ class LiveClient(
         return false
     }
 
-    /** Tells the server the audio paused, so it flushes what it cached. */
-    override fun audioStreamEnd(): Boolean = live?.send(LiveProtocol.audioStreamEnd()) == true
-
     /** A user turn of text. [turnComplete] false: context the model reads without answering. */
     override fun sendText(text: String, turnComplete: Boolean): Boolean =
         live?.send(LiveProtocol.clientContent(text, turnComplete)) == true
@@ -261,7 +261,7 @@ class LiveClient(
         when (input) {
             is Input.Opened -> {
                 val s = session ?: return
-                socket?.send(LiveProtocol.setup(s.model, if (resuming) handle else null, s.vocabulary, config.vad))
+                socket?.send(LiveProtocol.setup(s.setup, if (resuming) handle else null, s.vocabulary, config.vad))
             }
             is Input.Message -> {
                 val events = try {
@@ -365,9 +365,9 @@ class LiveClient(
         resuming = resume
         generating = false
         _state.value = State.Connecting(resume)
-        val url = s.wsUrl + (if ('?' in s.wsUrl) "&" else "?") + "access_token=" + URLEncoder.encode(s.token, "UTF-8")
         socket = connector.connect(
-            url,
+            s.wsUrl,
+            mapOf("Authorization" to "Bearer ${s.token}"),
             object : LiveSocketListener {
                 override fun onOpen() {
                     inbox.trySend(Input.Opened(myGen))

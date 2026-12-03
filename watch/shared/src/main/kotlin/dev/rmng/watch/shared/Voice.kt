@@ -4,25 +4,29 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.mapNotNull
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.JsonObject
 
 // ---------------------------------------------------------------------------------------------
 // Talk: /api/voice/*. The server prepares every text the model reads. The watch forwards it.
 // ---------------------------------------------------------------------------------------------
 
-/** Reply of POST /api/voice/session: a Gemini Live token locked to one session's context. */
+/** Reply of POST /api/voice/session: what the watch needs to open a Vertex AI Live call on one session. */
 @Serializable
 data class VoiceSession(
-    /** Google's `auth_tokens/...` name. */
+    /** A Google OAuth2 access token. It goes in the `Authorization: Bearer` header. */
     val token: String,
-    /** The constrained Live endpoint without the token. */
+    /** The Vertex AI Live endpoint. It holds no credential: open it as it is. */
     val wsUrl: String,
-    /** `models/<id>`, for the watch's own setup message. */
+    /** `projects/<p>/locations/<l>/publishers/google/models/<id>`. */
     val model: String,
-    /** RFC 3339. */
+    /** RFC 3339. When [token] expires. */
     val expiresAt: String = "",
-    /** RFC 3339. */
-    val newSessionExpiresAt: String = "",
-    /** The tools the token declares. */
+    /**
+     * The server's part of the setup message: model, generation config, system instruction
+     * and tools. The watch adds its own keys to it.
+     */
+    val setup: JsonObject,
+    /** The names of the tools [setup] declares. */
     val tools: List<String> = emptyList(),
     /** Words for `inputAudioTranscription.customVocabulary`. */
     val vocabulary: List<String> = emptyList(),

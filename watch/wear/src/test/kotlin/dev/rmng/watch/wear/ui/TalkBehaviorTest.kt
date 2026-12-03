@@ -138,9 +138,9 @@ class TalkBehaviorTest {
     }
 
     @Test fun aFailureOffersRetryOrClose() {
-        show(TalkUi(TalkData.target, phase = TalkPhase.FAILED, failure = TalkFailure("Gemini unreachable", "timeout", retry = true)))
+        show(TalkUi(TalkData.target, phase = TalkPhase.FAILED, failure = TalkFailure("Vertex AI unreachable", "timeout", retry = true)))
         rule.onNode(hasText("Try again")).performClick()
-        ui = TalkUi(TalkData.target, phase = TalkPhase.FAILED, failure = TalkFailure("Set a Gemini key in RMNG Settings", null, retry = false))
+        ui = TalkUi(TalkData.target, phase = TalkPhase.FAILED, failure = TalkFailure("Set up Vertex AI in RMNG Settings", null, retry = false))
         settle()
         rule.onNode(hasText("Close")).performClick()
         assertEquals(listOf("retry", "end"), did)

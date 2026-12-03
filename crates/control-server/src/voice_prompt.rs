@@ -3,7 +3,7 @@
 //! model gets for the spoken briefs.
 //!
 //! It is all written here and nowhere else, so the prompt can be replaced without touching the
-//! token minting in [`crate::voice`]. Every function is pure: plain data in, text or JSON out.
+//! Vertex AI calls in [`crate::voice`]. Every function is pure: plain data in, text or JSON out.
 //!
 //! The rules and the context format follow `voice-research.md` (2026-12-03): short turns,
 //! read-backs in the model's own words that end in a yes or no question, a start context of

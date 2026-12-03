@@ -30,10 +30,10 @@ class TalkControllerTest {
         }
     }
 
-    /** A server that cannot mint: each call fails at once, with or without a key. */
+    /** A server that cannot mint: each call fails at once, with or without a service account. */
     private class NoKeyApi(var status: Int) : RmngApi by Unused {
         override suspend fun voiceSession(clone: String, sid: String, tools: List<String>): VoiceSession =
-            throw RmngHttpException(status, "no Gemini API key is set", "/api/voice/session")
+            throw RmngHttpException(status, "no Vertex AI service account is set", "/api/voice/session")
     }
 
     private object Unused : RmngApi {

@@ -30,11 +30,19 @@ function config(overrides: Partial<AppConfigRedacted> = {}): AppConfigRedacted {
     assistant: { url: "", serverUrl: "" },
     voice: {
       enabled: true,
-      liveModel: "gemini-4-live",
+      liveModel: "",
       voice: "",
       languageCode: "",
       tapOnlyDestructive: true,
       spokenMarker: true,
+    },
+    vertex: {
+      serviceAccount: "",
+      serviceAccountEmail: "",
+      serviceAccountProject: "",
+      serviceAccountSet: false,
+      project: "",
+      location: "",
     },
     ...overrides,
   };

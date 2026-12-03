@@ -108,7 +108,7 @@ class TalkToolsTest {
         val tools = TalkTools(
             api, "c1", "s1",
             VoiceSession(
-                token = "t", wsUrl = "w", model = "m", messagePrefix = "(spoken on the watch) ",
+                token = "t", wsUrl = "w", model = "m", setup = JsonObject(emptyMap()), messagePrefix = "(spoken on the watch) ",
                 hostTaskPrefix = "About session s1.\n(spoken on the watch) ", state = state,
             ),
             proposals,

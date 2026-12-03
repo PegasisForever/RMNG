@@ -219,10 +219,10 @@ class AndroidTalkPlatform(context: Context) : TalkPlatform {
             .build()
         http = client
         // Picked at each connect, so a reconnect after Wi-Fi went uses the network there is.
-        val connector = LiveConnector { url, listener ->
+        val connector = LiveConnector { url, headers, listener ->
             val wifi = network
             val bound = if (wifi != null) client.newBuilder().socketFactory(wifi.socketFactory).build() else client
-            OkHttpLiveConnector(bound).connect(url, listener)
+            OkHttpLiveConnector(bound).connect(url, headers, listener)
         }
         return LiveClient(connector, scope, mint)
     }

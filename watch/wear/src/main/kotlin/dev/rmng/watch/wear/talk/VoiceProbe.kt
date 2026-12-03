@@ -37,7 +37,8 @@ import okhttp3.OkHttpClient
 
 /**
  * The device probe for Talk (design step 1): what this watch's audio and network can do, and
- * one real Gemini Live session opened with a token from `POST /api/voice/session`.
+ * one real Gemini Live session on Vertex AI, opened with an access token from
+ * `POST /api/voice/session`.
  *
  * Each finding is one line, passed to `report` and written to the log under [TAG], so
  * `adb logcat -s RmngVoiceProbe` shows them all. It holds the mic, the speaker and the network
@@ -298,7 +299,6 @@ class VoiceProbe(private val context: Context, private val api: RmngApi) {
             if (client.link.value != LiveClient.Link.NORMAL) slowFrames++
         }
         record.stop()
-        client.audioStreamEnd()
         val maxMs = client.queuedMs(client.maxQueueBytes.get())
         say("send queue: ${client.framesSent.get()} frames sent, ${client.framesDropped.get()} dropped, max queue ${client.maxQueueBytes.get()} bytes (about $maxMs ms of audio), $slowFrames frames while slow or stalled")
     }

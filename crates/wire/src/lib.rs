@@ -13,7 +13,8 @@
 //! - [`ledger`] — the distilled transcript record and the two `/api/ledger/*` answers.
 //! - [`session`]: a clone's live agent sessions and their records (`/api/hosts/:id/sessions*`).
 //! - [`watch`]: the watch summary and its attention event (`/api/watch*`).
-//! - [`voice`]: Talk, the watch's voice conversations with Gemini Live (`/api/voice/*`).
+//! - [`voice`]: Talk, the watch's voice conversations with Gemini Live on Vertex AI
+//!   (`/api/voice/*`).
 //!
 //! Control-plane + config types derive `ts-rs::TS` and export TypeScript bindings
 //! (see the `export_bindings_*` tests ts-rs generates). Transport types
@@ -40,6 +41,8 @@ pub use config::{
     DOCKER_SUBNET, DockerConfig, EnvCheckRow, EnvVar, GroupMember, JudgeConfig, JudgeProvider,
     PORT_BASTION, PORT_DAEMON_MCP, PORT_WEB, Preset, PresetRedacted,
     REGISTRY_IMAGE, SERVER_IMAGE, SetupEnv, SshConfig, VoiceConfig,
+    DEFAULT_LIVE_MODEL, DEFAULT_VERTEX_LOCATION, ServiceAccountKey, VertexConfig,
+    VertexConfigRedacted, parse_service_account,
 };
 pub use control::{
     BoardColumn, Chat, ChatMessage, ChatRole, ClaudeSpend, ClaudeUsage, ClaudeUsageWindow,

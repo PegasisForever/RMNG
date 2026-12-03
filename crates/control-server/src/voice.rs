@@ -5,19 +5,14 @@
 //!
 //! - `POST /api/voice/session` reads the session the watch shows, has the judge model write a
 //!   spoken brief of what it asks and of the host agent's last reply, has
-//!   [`crate::voice_prompt`] write the system instruction, and mints a Gemini ephemeral token
-//!   that locks the model, the generation config, the system instruction and the tools. The
-//!   watch opens the Live WebSocket itself with the token, so the watch never gets the key.
+//!   [`crate::voice_prompt`] write the system instruction, and answers with the Live setup
+//!   (model, generation config, system instruction and tools) and a short-lived access token of
+//!   the Vertex AI service account. The watch opens the Live WebSocket itself with the token and
+//!   sends the setup with its own fields added, so the watch never gets the account's key.
 //! - `POST /api/voice/read` serves the read tools with text already cut for speech.
 //! - `GET /api/voice/events` follows the session and the host chat and sends ready notes.
 //!
-//! Google's API, as its docs give it (aistudio.google.com/docs/live-api/ephemeral-tokens and
-//! aistudio.google.com/api-reference/live, read 2026-12-03): `POST /v1beta/auth_tokens` with
-//! `x-goog-api-key` returns an `AuthToken` whose `name` is the token. With
-//! `bidiGenerateContentSetup` and a non-empty `fieldMask`, the masked fields of the token's
-//! setup override the client's setup message and the rest of the client's setup stands, which
-//! is how the watch keeps its own session resumption handle. The docs give no mask example.
-//! [`field_mask`] builds it the way Google's Python SDK does (`tokens.py`, `_get_field_masks`).
+//! [`crate::vertex`] has Google's side: the token, the endpoint and the model name.
 
 use std::collections::HashSet;
 use std::convert::Infallible;
@@ -38,7 +33,7 @@ use wire::voice::{
     VoiceNote, VoiceRead, VoiceReadKind, VoiceReadRequest, VoiceSession, VoiceSessionRequest,
     VoiceState,
 };
-use wire::{ChatMessage, ChatRole, VoiceConfig};
+use wire::{ChatMessage, ChatRole, ServiceAccountKey, VertexConfig, VoiceConfig};
 
 use crate::app::App;
 use crate::sessions::{Followed, Follower};
@@ -46,17 +41,8 @@ use crate::voice_prompt::{self, CallContext, HostChat};
 
 type HttpError = (StatusCode, String);
 
-/// The Live endpoint that takes an ephemeral token. The watch adds `?access_token=`.
-pub(crate) const LIVE_WS_URL: &str = "wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContentConstrained";
-/// Where tokens are minted. Tokens work with `v1beta` only (ephemeral-tokens page).
-const AUTH_TOKENS_URL: &str = "https://generativelanguage.googleapis.com/v1beta/auth_tokens";
-/// How long the token takes messages: Google's default.
-const TOKEN_LIFETIME: Duration = Duration::from_secs(30 * 60);
-/// How long the watch has to open the session: Google's default.
-const NEW_SESSION_WINDOW: Duration = Duration::from_secs(60);
-/// The mint call's limit. The phone relay gives up on the whole request after 15 s, and the
-/// session read and the briefs come before it.
-const MINT_TIMEOUT: Duration = Duration::from_secs(7);
+/// How long the Settings test waits for Vertex AI's `setupComplete`.
+const PROBE_TIMEOUT: Duration = Duration::from_secs(15);
 /// How long a spoken brief from the judge model may take. Without one the context goes out
 /// with the question as it is.
 const BRIEF_TIMEOUT: Duration = Duration::from_secs(3);
@@ -68,8 +54,6 @@ const PENDING_BRIEF_MAX: usize = 200;
 const HOST_SUMMARY_MAX: usize = 300;
 /// Records the start context is built from.
 const CONTEXT_RECORDS: usize = 20;
-/// The longest Google error line passed on.
-const ERROR_LINE_MAX: usize = 300;
 /// How long a mid-call note waits for the whole input of a new question or prompt. Without it
 /// the note goes out with the hook's 400 characters.
 const NOTE_READ_TIMEOUT: Duration = Duration::from_secs(3);
@@ -82,7 +66,7 @@ pub(crate) async fn session(
     Json(req): Json<VoiceSessionRequest>,
 ) -> Result<Json<VoiceSession>, HttpError> {
     let cfg = app.config();
-    let key = ready(&cfg)?;
+    let vx = ready(&cfg)?;
     let mut call = read_call(&app, &req.clone, &req.sid, CONTEXT_RECORDS).await?;
     let now_ms = now_secs() * 1000;
     let pending_input = voice_prompt::pending_brief_input(&call.detail.session);
@@ -91,7 +75,7 @@ pub(crate) async fn session(
         .as_ref()
         .and_then(|h| voice_prompt::recent_host_reply(h, now_ms))
         .map(|m| m.text.clone());
-    let (pending_brief, host_brief) = tokio::join!(
+    let (pending_brief, host_brief, token) = tokio::join!(
         judge_opt(
             &app,
             voice_prompt::PENDING_BRIEF_SYSTEM,
@@ -106,7 +90,9 @@ pub(crate) async fn session(
             HOST_SUMMARY_MAX,
             BRIEF_TIMEOUT
         ),
+        crate::vertex::access_token(&app.http, &vx.key),
     );
+    let token = token?;
     call.pending_brief = pending_brief;
     call.host_brief = host_brief;
     let ctx = call.context();
@@ -116,22 +102,19 @@ pub(crate) async fn session(
         !cfg.assistant.url.trim().is_empty(),
     );
     let system = voice_prompt::system_instruction(&ctx, &cfg.voice, &tools);
+    let model = vx.model(&cfg.voice);
     let setup = live_setup(
         &cfg.voice,
+        &model,
         &system,
         &voice_prompt::tool_declarations(&tools),
     );
-    let body = token_request(&setup, now_secs());
-    let token = mint(&app.http, AUTH_TOKENS_URL, &key, &body).await?;
     Ok(Json(VoiceSession {
-        token,
-        ws_url: LIVE_WS_URL.to_string(),
-        model: setup["model"].as_str().unwrap_or_default().to_string(),
-        expires_at: body["expireTime"].as_str().unwrap_or_default().to_string(),
-        new_session_expires_at: body["newSessionExpireTime"]
-            .as_str()
-            .unwrap_or_default()
-            .to_string(),
+        token: token.token,
+        ws_url: crate::vertex::ws_url(&vx.host),
+        model,
+        expires_at: crate::docker::epoch_to_rfc3339(token.expires_at),
+        setup,
         tools: tools.iter().map(|t| t.to_string()).collect(),
         vocabulary: voice_prompt::vocabulary(&ctx),
         opening: voice_prompt::opening().to_string(),
@@ -324,19 +307,60 @@ pub(crate) fn new_host_reply(snapshot: &str, seen: &mut HashSet<String>) -> Opti
     reply
 }
 
-/// The Gemini key, or why Talk cannot start.
-fn ready(cfg: &wire::AppConfig) -> Result<String, HttpError> {
+/// Where Talk reaches Vertex AI, and as whom.
+#[derive(Debug)]
+pub(crate) struct Vertex {
+    pub key: ServiceAccountKey,
+    pub project: String,
+    pub location: String,
+    /// The Live endpoint's host for [`Self::location`].
+    pub host: String,
+}
+
+impl Vertex {
+    /// The full model name for the configured Live model.
+    pub(crate) fn model(&self, voice: &VoiceConfig) -> String {
+        crate::vertex::model_name(&self.project, &self.location, voice.model())
+    }
+}
+
+/// The Vertex AI settings with `key_override`, an unsaved key, in place of the stored key when
+/// it is not empty. The error is one line for the operator.
+pub(crate) fn vertex_of(cfg: &VertexConfig, key_override: &str) -> Result<Vertex, String> {
+    let text = match key_override.trim() {
+        "" => cfg
+            .key_text()
+            .ok_or("no Vertex AI service account is set")?
+            .to_string(),
+        k => k.to_string(),
+    };
+    let key = wire::parse_service_account(&text).map_err(|e| format!("Vertex AI: {e}"))?;
+    let project = cfg.project_for(&key);
+    if project.is_empty() {
+        return Err(
+            "Vertex AI: the service account key has no project_id, and Settings names no project"
+                .to_string(),
+        );
+    }
+    let location = cfg.location().to_string();
+    let host = crate::vertex::host(&location).map_err(|e| format!("Vertex AI: {e}"))?;
+    Ok(Vertex {
+        key,
+        project,
+        location,
+        host,
+    })
+}
+
+/// Where Talk reaches Vertex AI, or why Talk cannot start (409).
+fn ready(cfg: &wire::AppConfig) -> Result<Vertex, HttpError> {
     if !cfg.voice.enabled {
         return Err((
             StatusCode::CONFLICT,
             "Talk is turned off in Settings".to_string(),
         ));
     }
-    let key = cfg.judge.gemini_key.trim();
-    if key.is_empty() {
-        return Err((StatusCode::CONFLICT, "no Gemini API key is set".to_string()));
-    }
-    Ok(key.to_string())
+    vertex_of(&cfg.vertex, "").map_err(|e| (StatusCode::CONFLICT, e))
 }
 
 /// What one call reads about its clone and session.
@@ -494,9 +518,10 @@ pub(crate) fn tools_for<'a>(
         })
 }
 
-/// The setup the token locks: model, generation config, system instruction and tools. No
-/// `thinkingConfig`, so the model runs in its fast mode, which allows `BLOCKING` tools.
-pub(crate) fn live_setup(cfg: &VoiceConfig, system: &str, tools: &[Value]) -> Value {
+/// The server's part of the setup message: model, generation config, system instruction and
+/// tools. `model` is the full Vertex AI name. No `thinkingConfig`, so the model runs in its fast
+/// mode, which allows `BLOCKING` tools.
+pub(crate) fn live_setup(cfg: &VoiceConfig, model: &str, system: &str, tools: &[Value]) -> Value {
     let mut generation = json!({ "responseModalities": ["AUDIO"] });
     let mut speech = serde_json::Map::new();
     if let Some(v) = cfg.voice_name() {
@@ -512,7 +537,7 @@ pub(crate) fn live_setup(cfg: &VoiceConfig, system: &str, tools: &[Value]) -> Va
         generation["speechConfig"] = Value::Object(speech);
     }
     let mut setup = json!({
-        "model": format!("models/{}", cfg.model()),
+        "model": model,
         "generationConfig": generation,
         "systemInstruction": { "parts": [{ "text": system }] },
     });
@@ -522,96 +547,23 @@ pub(crate) fn live_setup(cfg: &VoiceConfig, system: &str, tools: &[Value]) -> Va
     setup
 }
 
-/// The paths of `setup` to lock, comma-separated: each top-level field, and each field of a
-/// non-empty object one level down. The same paths Google's Python SDK sends.
-pub(crate) fn field_mask(setup: &Value) -> String {
-    let Some(obj) = setup.as_object() else {
-        return String::new();
+/// `setup` with the fields the watch adds to it, as `LiveProtocol.setup` in the watch app
+/// writes them with its default voice activity settings and no resumption handle. Only the
+/// Settings test uses it, so that test sends the whole first message a call sends. Keep the
+/// two in step.
+pub(crate) fn with_watch_fields(mut setup: Value, vocabulary: &[&str]) -> Value {
+    setup["sessionResumption"] = json!({});
+    setup["contextWindowCompression"] = json!({ "slidingWindow": {} });
+    setup["inputAudioTranscription"] = if vocabulary.is_empty() {
+        json!({})
+    } else {
+        json!({ "customVocabulary": vocabulary })
     };
-    let mut paths = Vec::new();
-    for (k, v) in obj {
-        match v.as_object() {
-            Some(inner) if !inner.is_empty() => {
-                paths.extend(inner.keys().map(|kk| format!("{k}.{kk}")));
-            }
-            _ => paths.push(k.clone()),
-        }
-    }
-    paths.join(",")
-}
-
-/// The `auth_tokens` request body: one use, Google's default lifetimes made explicit, and the
-/// locked setup with its mask.
-pub(crate) fn token_request(setup: &Value, now_secs: i64) -> Value {
-    let at = |d: Duration| crate::docker::epoch_to_rfc3339(now_secs + d.as_secs() as i64);
-    json!({
-        "uses": 1,
-        "expireTime": at(TOKEN_LIFETIME),
-        "newSessionExpireTime": at(NEW_SESSION_WINDOW),
-        "bidiGenerateContentSetup": setup,
-        "fieldMask": field_mask(setup),
-    })
-}
-
-/// Mints a token at `url`. 502 with Google's own first line when it fails.
-pub(crate) async fn mint(
-    http: &reqwest::Client,
-    url: &str,
-    key: &str,
-    body: &Value,
-) -> Result<String, HttpError> {
-    let resp = http
-        .post(url)
-        .timeout(MINT_TIMEOUT)
-        .header("x-goog-api-key", key)
-        .json(body)
-        .send()
-        .await
-        .map_err(|e| {
-            (
-                StatusCode::BAD_GATEWAY,
-                format!("Gemini unreachable: {}", e.without_url()),
-            )
-        })?;
-    let status = resp.status().as_u16();
-    let text = resp.text().await.unwrap_or_default();
-    token_of(status, &text)
-}
-
-/// The token out of Google's answer, or the error to pass on.
-pub(crate) fn token_of(status: u16, body: &str) -> Result<String, HttpError> {
-    let v: Option<Value> = serde_json::from_str(body).ok();
-    if (200..300).contains(&status) {
-        return v
-            .as_ref()
-            .and_then(|v| v["name"].as_str())
-            .filter(|n| !n.is_empty())
-            .map(str::to_string)
-            .ok_or((
-                StatusCode::BAD_GATEWAY,
-                "Gemini answered the token request without a token".to_string(),
-            ));
-    }
-    let message = v
-        .as_ref()
-        .and_then(|v| v.pointer("/error/message"))
-        .and_then(Value::as_str)
-        .map(str::to_string)
-        .or_else(|| {
-            body.lines()
-                .map(str::trim)
-                .find(|l| !l.is_empty())
-                .map(str::to_string)
-        })
-        .unwrap_or_else(|| "no detail".to_string());
-    let line = message.lines().next().unwrap_or("").trim();
-    Err((
-        StatusCode::BAD_GATEWAY,
-        format!(
-            "Gemini refused the token ({status}): {}",
-            crate::watch::clip(line, ERROR_LINE_MAX)
-        ),
-    ))
+    setup["outputAudioTranscription"] = json!({});
+    setup["realtimeInputConfig"] = json!({
+        "automaticActivityDetection": { "silenceDurationMs": 700, "prefixPaddingMs": 300 }
+    });
+    setup
 }
 
 /// The facts a proposal is checked against, with a key that changes whenever the status, the
@@ -673,37 +625,47 @@ impl Fnv {
     }
 }
 
-fn now_secs() -> i64 {
+pub(crate) fn now_secs() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| d.as_secs() as i64)
 }
 
-/// `POST /api/config/test` with `what: "voice"`: mints one token with a short fixed
-/// instruction and reports. `key_override` is an unsaved key, empty for the stored one.
+/// `POST /api/config/test` with `what: "voice"`: gets an access token and opens one Live
+/// session with a short fixed instruction, every tool declaration Talk can send and the fields
+/// the watch adds, waits for `setupComplete`, and closes it. Nothing is spoken. `key_override`
+/// is an unsaved service account key, empty for the stored one.
 pub(crate) async fn probe(app: &App, key_override: &str) -> (bool, String) {
     let cfg = app.config();
-    let key = if key_override.trim().is_empty() {
-        cfg.judge.gemini_key.trim().to_string()
-    } else {
-        key_override.trim().to_string()
+    let vx = match vertex_of(&cfg.vertex, key_override) {
+        Ok(v) => v,
+        Err(why) => return (false, why),
     };
-    if key.is_empty() {
-        return (false, "no Gemini API key is set".to_string());
-    }
+    let token = match crate::vertex::access_token(&app.http, &vx.key).await {
+        Ok(t) => t,
+        Err((_, why)) => return (false, why),
+    };
+    let model = vx.model(&cfg.voice);
     // Every declaration goes along, so a schema Google refuses fails the test, not a call.
-    let setup = live_setup(
-        &cfg.voice,
-        "Say hello.",
-        &voice_prompt::tool_declarations(voice_prompt::KNOWN_TOOLS),
+    let setup = with_watch_fields(
+        live_setup(
+            &cfg.voice,
+            &model,
+            "Say hello.",
+            &voice_prompt::tool_declarations(voice_prompt::KNOWN_TOOLS),
+        ),
+        &["RMNG"],
     );
-    let body = token_request(&setup, now_secs());
-    match mint(&app.http, AUTH_TOKENS_URL, &key, &body).await {
-        Ok(_) => (
+    let url = crate::vertex::ws_url(&vx.host);
+    match crate::vertex::open_live(&url, &token.token, &setup, PROBE_TIMEOUT).await {
+        Ok(()) => (
             true,
             format!(
-                "Gemini minted a Talk token for {}{}",
+                "Vertex AI opened a Talk session with {} in {}, {}, as {}{}",
                 cfg.voice.model(),
+                vx.project,
+                vx.location,
+                vx.key.client_email,
                 if cfg.voice.enabled {
                     ""
                 } else {
@@ -711,7 +673,7 @@ pub(crate) async fn probe(app: &App, key_override: &str) -> (bool, String) {
                 }
             ),
         ),
-        Err((_, why)) => (false, why),
+        Err(why) => (false, why),
     }
 }
 
@@ -749,153 +711,161 @@ mod tests {
         }
     }
 
+    const MODEL: &str = "projects/p/locations/us-central1/publishers/google/models/gemini-3.8-live";
+
     #[test]
-    fn the_token_request_locks_the_setup_and_keeps_the_clients_resumption() {
+    fn the_setup_carries_the_full_model_name_voice_language_and_tools() {
         let cfg = VoiceConfig {
             voice: "Kore".into(),
             language_code: "en-US".into(),
             ..VoiceConfig::default()
         };
         let tools = voice_prompt::tool_declarations(&["get_session"]);
-        let setup = live_setup(&cfg, "SYSTEM", &tools);
-        let body = token_request(&setup, 1_764_720_000);
         assert_eq!(
-            body,
+            live_setup(&cfg, MODEL, "SYSTEM", &tools),
             json!({
-                "uses": 1,
-                "expireTime": "2025-12-03T00:30:00Z",
-                "newSessionExpireTime": "2025-12-03T00:01:00Z",
-                "bidiGenerateContentSetup": {
-                    "model": "models/gemini-4-live",
-                    "generationConfig": {
-                        "responseModalities": ["AUDIO"],
-                        "speechConfig": {
-                            "voiceConfig": {"prebuiltVoiceConfig": {"voiceName": "Kore"}},
-                            "languageCode": "en-US"
-                        }
-                    },
-                    "systemInstruction": {"parts": [{"text": "SYSTEM"}]},
-                    "tools": [{"functionDeclarations": tools}]
+                "model": MODEL,
+                "generationConfig": {
+                    "responseModalities": ["AUDIO"],
+                    "speechConfig": {
+                        "voiceConfig": {"prebuiltVoiceConfig": {"voiceName": "Kore"}},
+                        "languageCode": "en-US"
+                    }
                 },
-                "fieldMask": "generationConfig.responseModalities,generationConfig.speechConfig,\
-                              model,systemInstruction.parts,tools"
+                "systemInstruction": {"parts": [{"text": "SYSTEM"}]},
+                "tools": [{"functionDeclarations": tools}]
             })
         );
-        // The mask leaves the fields the watch sets to the watch.
-        let mask = body["fieldMask"].as_str().unwrap();
+        // The fields the watch owns stay out of the server's part.
+        let setup = live_setup(&cfg, MODEL, "S", &tools);
         for own in [
             "sessionResumption",
             "realtimeInputConfig",
             "inputAudioTranscription",
         ] {
-            assert!(!mask.contains(own), "{own}");
+            assert!(setup.get(own).is_none(), "{own}");
         }
     }
 
     #[test]
     fn a_default_voice_sends_no_speech_config_and_no_tools_sends_no_tools() {
-        let setup = live_setup(&VoiceConfig::default(), "S", &[]);
         assert_eq!(
-            setup,
+            live_setup(&VoiceConfig::default(), MODEL, "S", &[]),
             json!({
-                "model": "models/gemini-4-live",
+                "model": MODEL,
                 "generationConfig": {"responseModalities": ["AUDIO"]},
                 "systemInstruction": {"parts": [{"text": "S"}]},
             })
         );
+    }
+
+    /// The Settings test sends the first message as the watch does.
+    #[test]
+    fn the_probe_setup_adds_the_watchs_fields() {
+        let s = with_watch_fields(
+            live_setup(&VoiceConfig::default(), MODEL, "S", &[]),
+            &["RMNG"],
+        );
+        assert_eq!(s["model"], MODEL);
+        assert_eq!(s["sessionResumption"], json!({}));
+        assert_eq!(s["contextWindowCompression"], json!({"slidingWindow": {}}));
         assert_eq!(
-            field_mask(&setup),
-            "generationConfig.responseModalities,model,systemInstruction.parts"
+            s["inputAudioTranscription"],
+            json!({"customVocabulary": ["RMNG"]})
+        );
+        assert_eq!(s["outputAudioTranscription"], json!({}));
+        assert_eq!(
+            s["realtimeInputConfig"]["automaticActivityDetection"],
+            json!({"silenceDurationMs": 700, "prefixPaddingMs": 300})
         );
     }
 
-    #[test]
-    fn google_errors_become_one_line_502s() {
-        assert_eq!(
-            token_of(200, r#"{"name":"auth_tokens/abc","uses":1}"#),
-            Ok("auth_tokens/abc".to_string())
-        );
-        let (code, msg) = token_of(200, "{}").unwrap_err();
-        assert_eq!(code, StatusCode::BAD_GATEWAY);
-        assert!(msg.contains("without a token"));
-        let (code, msg) = token_of(
-            400,
-            r#"{"error":{"code":400,"message":"API key not valid. Please pass a valid API key.\nmore","status":"INVALID_ARGUMENT"}}"#,
-        )
-        .unwrap_err();
-        assert_eq!(code, StatusCode::BAD_GATEWAY);
-        assert_eq!(
-            msg,
-            "Gemini refused the token (400): API key not valid. Please pass a valid API key."
-        );
-        let (_, msg) = token_of(503, "\n  upstream connect error\nreset").unwrap_err();
-        assert_eq!(
-            msg,
-            "Gemini refused the token (503): upstream connect error"
-        );
-        let (_, msg) = token_of(500, "").unwrap_err();
-        assert_eq!(msg, "Gemini refused the token (500): no detail");
+    fn test_key() -> String {
+        json!({
+            "type": "service_account",
+            "project_id": "proj-1",
+            "private_key_id": "k1",
+            "private_key": include_str!("testdata/vertex-test-key.pem"),
+            "client_email": "talk@proj-1.iam.gserviceaccount.com",
+        })
+        .to_string()
     }
 
     #[test]
-    fn talk_needs_a_key_and_the_switch_on() {
+    fn talk_needs_a_service_account_and_the_switch_on() {
         let mut cfg = wire::AppConfig::default();
         assert_eq!(
             ready(&cfg).unwrap_err(),
-            (StatusCode::CONFLICT, "no Gemini API key is set".to_string())
-        );
-        cfg.judge.gemini_key = " K ".into();
-        assert_eq!(ready(&cfg), Ok("K".to_string()));
-        cfg.voice.enabled = false;
-        assert_eq!(ready(&cfg).unwrap_err().0, StatusCode::CONFLICT);
-    }
-
-    /// The mint call against a stub of Google's endpoint: the key travels as the header, the
-    /// body as JSON, and a refusal comes back as a 502.
-    #[tokio::test]
-    async fn mint_sends_the_key_header_and_maps_refusals() {
-        use axum::{Router, http::HeaderMap, routing::post};
-        let app = Router::new().route(
-            "/v1beta/auth_tokens",
-            post(|headers: HeaderMap, Json(body): Json<Value>| async move {
-                let key = headers
-                    .get("x-goog-api-key")
-                    .and_then(|v| v.to_str().ok())
-                    .unwrap_or("");
-                if key == "good" && body["uses"] == 1 {
-                    (StatusCode::OK, r#"{"name":"auth_tokens/t1"}"#.to_string())
-                } else {
-                    (
-                        StatusCode::FORBIDDEN,
-                        r#"{"error":{"message":"Permission denied"}}"#.to_string(),
-                    )
-                }
-            }),
-        );
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let url = format!(
-            "http://{}/v1beta/auth_tokens",
-            listener.local_addr().unwrap()
-        );
-        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-        let http = reqwest::Client::new();
-        let body = token_request(&live_setup(&VoiceConfig::default(), "S", &[]), 0);
-        assert_eq!(
-            mint(&http, &url, "good", &body).await,
-            Ok("auth_tokens/t1".to_string())
-        );
-        assert_eq!(
-            mint(&http, &url, "bad", &body).await.unwrap_err(),
             (
-                StatusCode::BAD_GATEWAY,
-                "Gemini refused the token (403): Permission denied".to_string()
+                StatusCode::CONFLICT,
+                "no Vertex AI service account is set".to_string()
             )
         );
-        let (code, msg) = mint(&http, "http://127.0.0.1:1/x", "good", &body)
-            .await
-            .unwrap_err();
-        assert_eq!(code, StatusCode::BAD_GATEWAY);
-        assert!(msg.starts_with("Gemini unreachable"), "{msg}");
+        // The judge's AI Studio key does not count.
+        cfg.judge.gemini_key = "AIzaSyK".into();
+        assert_eq!(ready(&cfg).unwrap_err().0, StatusCode::CONFLICT);
+        cfg.vertex.service_account = test_key();
+        let vx = ready(&cfg).unwrap();
+        assert_eq!(vx.project, "proj-1");
+        assert_eq!(vx.location, "us-central1");
+        assert_eq!(vx.host, "us-central1-aiplatform.googleapis.com");
+        assert_eq!(
+            vx.model(&cfg.voice),
+            "projects/proj-1/locations/us-central1/publishers/google/models/gemini-3.8-live"
+        );
+        cfg.vertex.project = "bill-2".into();
+        cfg.vertex.location = "eu".into();
+        cfg.voice.live_model = "gemini-live-2.5-flash-native-audio".into();
+        let vx = ready(&cfg).unwrap();
+        assert_eq!(vx.host, "aiplatform.eu.rep.googleapis.com");
+        assert_eq!(
+            vx.model(&cfg.voice),
+            "projects/bill-2/locations/eu/publishers/google/models/gemini-live-2.5-flash-native-audio"
+        );
+        cfg.vertex.location = "eu/../x".into();
+        let (code, why) = ready(&cfg).unwrap_err();
+        assert_eq!(code, StatusCode::CONFLICT);
+        assert!(why.contains("not a Vertex AI location"), "{why}");
+        cfg.vertex.location = String::new();
+        cfg.voice.enabled = false;
+        assert_eq!(
+            ready(&cfg).unwrap_err(),
+            (
+                StatusCode::CONFLICT,
+                "Talk is turned off in Settings".to_string()
+            )
+        );
+    }
+
+    /// An Express mode key or an AI Studio key pasted as the account fails with words that
+    /// say what is wrong, and never quote the key.
+    #[test]
+    fn a_pasted_api_key_is_refused_without_quoting_it() {
+        let cfg = VertexConfig::default();
+        let why = vertex_of(&cfg, "AQ.Ab8SECRETSECRET").unwrap_err();
+        assert!(
+            why.starts_with("Vertex AI: the service account key"),
+            "{why}"
+        );
+        assert!(!why.contains("SECRET"), "{why}");
+        // An unsaved key wins over the stored one, and the stored one serves when none is given.
+        let stored = VertexConfig {
+            service_account: "{}".into(),
+            ..VertexConfig::default()
+        };
+        assert!(vertex_of(&stored, "").is_err());
+        assert_eq!(vertex_of(&stored, &test_key()).unwrap().project, "proj-1");
+        let no_project = json!({
+            "type": "service_account",
+            "private_key": include_str!("testdata/vertex-test-key.pem"),
+            "client_email": "talk@x.iam.gserviceaccount.com",
+        })
+        .to_string();
+        assert!(
+            vertex_of(&cfg, &no_project)
+                .unwrap_err()
+                .contains("no project_id")
+        );
     }
 
     #[test]

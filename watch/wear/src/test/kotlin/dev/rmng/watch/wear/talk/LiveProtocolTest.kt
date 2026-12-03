@@ -17,10 +17,21 @@ import org.junit.Test
 class LiveProtocolTest {
     private fun obj(s: String) = Json.parseToJsonElement(s).jsonObject
 
+    private val base = obj(
+        """{"model":"projects/p/locations/l/publishers/google/models/gemini-4-live",
+        "generationConfig":{"responseModalities":["AUDIO"]},
+        "systemInstruction":{"parts":[{"text":"Be brief."}]},
+        "tools":[{"functionDeclarations":[{"name":"get_session"}]}],
+        "sessionResumption":{"handle":"server-old"},
+        "realtimeInputConfig":{"activityHandling":"NO_INTERRUPTION"}}""",
+    )
+
     @Test
-    fun theSetupCarriesTheWatchsOwnFieldsAndNoLockedOnes() {
-        val fresh = obj(LiveProtocol.setup("models/gemini-4-live", null, listOf("Postgres", "WE-150")))["setup"]!!.jsonObject
-        assertEquals("models/gemini-4-live", fresh["model"]!!.jsonPrimitive.content)
+    fun theSetupKeepsTheServersKeysAndAddsTheWatchsOwn() {
+        val fresh = obj(LiveProtocol.setup(base, null, listOf("Postgres", "WE-150")))["setup"]!!.jsonObject
+        // The server's keys go out as they are.
+        for (k in listOf("model", "generationConfig", "systemInstruction", "tools")) assertEquals(k, base[k], fresh[k])
+        // The watch's keys replace the server's keys of the same name.
         assertEquals(JsonObject(emptyMap()), fresh["sessionResumption"])
         assertEquals("""{"slidingWindow":{}}""", fresh["contextWindowCompression"].toString())
         assertEquals("""{"customVocabulary":["Postgres","WE-150"]}""", fresh["inputAudioTranscription"].toString())
@@ -29,17 +40,30 @@ class LiveProtocolTest {
             """{"automaticActivityDetection":{"silenceDurationMs":700,"prefixPaddingMs":300}}""",
             fresh["realtimeInputConfig"].toString(),
         )
-        // The token locks these. Sending them would only be overridden.
-        for (locked in listOf("systemInstruction", "tools", "generationConfig")) assertFalse(locked, fresh.containsKey(locked))
+        assertEquals(9, fresh.size)
 
-        val resumed = obj(LiveProtocol.setup("m", "h-7", emptyList()))["setup"]!!.jsonObject
+        val resumed = obj(LiveProtocol.setup(base, "h-7", emptyList(), LiveProtocol.Vad(500, 200)))["setup"]!!.jsonObject
         assertEquals("""{"handle":"h-7"}""", resumed["sessionResumption"].toString())
         assertEquals("{}", resumed["inputAudioTranscription"].toString())
+        assertEquals(
+            """{"automaticActivityDetection":{"silenceDurationMs":500,"prefixPaddingMs":200}}""",
+            resumed["realtimeInputConfig"].toString(),
+        )
+        assertEquals(base["systemInstruction"], resumed["systemInstruction"])
+    }
+
+    @Test
+    fun anEmptyBaseGetsOnlyTheWatchsKeys() {
+        val setup = obj(LiveProtocol.setup(JsonObject(emptyMap()), null, emptyList()))["setup"]!!.jsonObject
+        assertEquals(
+            setOf("sessionResumption", "contextWindowCompression", "inputAudioTranscription", "outputAudioTranscription", "realtimeInputConfig"),
+            setup.keys,
+        )
+        assertFalse(setup.containsKey("model"))
     }
 
     @Test
     fun clientMessagesUseTheReferenceNames() {
-        assertEquals("""{"realtimeInput":{"audioStreamEnd":true}}""", LiveProtocol.audioStreamEnd())
         assertEquals(
             """{"clientContent":{"turns":[{"role":"user","parts":[{"text":"[update] x"}]}],"turnComplete":false}}""",
             LiveProtocol.clientContent("[update] x", turnComplete = false),

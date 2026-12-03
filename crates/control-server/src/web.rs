@@ -2023,8 +2023,8 @@ struct TestReq {
 /// `POST /api/config/test` — validate a setting from the UI. `"docker"` re-runs the Docker
 /// self-setup probe and collapses the [`crate::docker::EnvReport`] into a single
 /// `(ok, message)` verdict (the row-by-row breakdown is `GET /api/setup/env`).
-/// `"judge"` puts one real stuck-detection question to the picked backend. `"voice"` mints one
-/// Talk token with `value` as the unsaved Gemini key.
+/// `"judge"` puts one real stuck-detection question to the picked backend. `"voice"` opens one
+/// Talk session on Vertex AI with `value` as the unsaved service account key.
 async fn config_test(State(app): State<App>, Json(req): Json<TestReq>) -> Json<serde_json::Value> {
     let (ok, message) = match req.what.as_str() {
         "docker" => {

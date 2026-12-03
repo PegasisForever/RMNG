@@ -48,6 +48,7 @@ mod stucklog;
 mod termplane;
 mod transcript;
 mod update;
+mod vertex;
 mod voice;
 mod voice_prompt;
 mod watch;
