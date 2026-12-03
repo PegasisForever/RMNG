@@ -45,6 +45,7 @@ private object Routes {
     const val SETTINGS = "settings"
     const val QUICK = "quick"
     const val QUICK_EDIT = "quick/{index}"
+    const val VOICE_TEST = "voice-test"
 
     fun clone(id: String) = "clone/${e(id)}"
     fun sessions(id: String, openWaiting: Boolean = false) = "sessions/${e(id)}" + if (openWaiting) "?waiting=true" else ""
@@ -176,7 +177,8 @@ private fun androidx.navigation.NavGraphBuilder.nested(nav: androidx.navigation.
     composable(Routes.SHOT) { entry -> ScreenshotScreen(entry.arg("id")) }
     composable(Routes.USAGE) { UsageScreen() }
     composable(Routes.REMOTE) { RemoteScreen(onClone = { nav.navigate(Routes.clone(it)) }) }
-    composable(Routes.SETTINGS) { SettingsScreen(onReplies = { nav.navigate(Routes.QUICK) }) }
+    composable(Routes.SETTINGS) { SettingsScreen(onReplies = { nav.navigate(Routes.QUICK) }, onVoiceTest = { nav.navigate(Routes.VOICE_TEST) }) }
+    composable(Routes.VOICE_TEST) { VoiceProbeScreen() }
     composable(Routes.QUICK) { QuickRepliesScreen(onEdit = { nav.navigate(Routes.quickEdit(it)) }) }
     composable(Routes.QUICK_EDIT) { entry ->
         QuickReplyEditScreen(entry.arg("index").toIntOrNull() ?: -1, onDone = { nav.popBackStack() })

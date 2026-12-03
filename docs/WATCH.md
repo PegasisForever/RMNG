@@ -428,8 +428,34 @@ instead, use Settings at the end of the fleet list. It is there before the first
 | Auto read aloud | Reads new assistant text on an open session or host chat screen. Off by default. |
 | Haptics | On by default. |
 | Watch face | Installs the RMNG watch face bundled in the app and makes it your watch face. See [Install the face from the watch](#install-the-face-from-the-watch). |
+| Voice test | Measures what Talk, the coming voice call with Gemini, needs from this watch. See [Voice test](#voice-test). |
 
 The line at the top of Settings shows the path in use, such as `Live via <phone name>`.
+
+### Voice test
+
+The Voice test checks the watch's audio and network for Talk, and opens one real Gemini Live
+call. It needs a Gemini API key on the server (Settings, LLM, Talk on the watch) and at least one
+live agent session in the fleet. The call talks about that session, a waiting one first.
+
+1. Open Settings and tap **Voice test** at the end.
+2. Tap **Run** for the watch's default network, or **Run on Wi-Fi** to ask for Wi-Fi first.
+3. If the watch asks for the microphone, allow it.
+4. Keep the screen open for about 30 seconds. Gemini speaks about the session, and the mic
+   sends 6 seconds of sound, so say something.
+5. Read the lines on screen, or get them all with `adb logcat -s RmngVoiceProbe`.
+
+| Line | What it measured |
+| --- | --- |
+| `aec` | Whether the platform echo canceler and noise suppressor exist, and whether the echo canceler turned on |
+| `capture` | Whether 16 kHz capture from the `VOICE_COMMUNICATION` source starts, one second of it read, its level, and the input device |
+| `playback` | Whether a 24 kHz voice track plays a short tone, and the output device |
+| `wifi`, `network` | How long Wi-Fi took to come up, and which network carried the call: its transports, its reported bandwidth, and on Android 16 and later whether it is bandwidth constrained |
+| `live` | The time to get a token from `POST /api/voice/session`, to `setupComplete`, and to Gemini's first audio after the opening turn, then how much audio came back and the captions |
+| `send queue` | Audio frames sent and dropped, and the most audio the send queue held |
+
+Leaving the screen stops the test. The mic, the speaker, the socket and the network request are
+released when it ends.
 
 | Transport | What the code does |
 | --- | --- |
@@ -894,6 +920,10 @@ screenshot tests on that machine. These are unchecked:
   shows the brief once the phone swaps it in.
 - **Voice and sound.** The microphone prompt, the in-app recognizer and its fallbacks, and the
   timing of the read aloud highlight.
+- **Voice test and Talk.** Nothing has opened a Gemini Live session yet. The token request, the
+  setup message and the client's reconnects are checked against Google's documentation and a
+  fake WebSocket only. Unchecked: the field mask Google accepts, binary or text frames from
+  Google, the resumption of a session on a newer token, and everything the Voice test measures.
 - **Haptics.** Which vibration primitives Pixel Watch 5 supports, so which pattern each haptic
   plays there (the `RmngHaptics` log line says), and how each one feels on the wrist. Whether the
   fleet haptics come too often on a busy fleet. Whether the system's crown haptics, which the
