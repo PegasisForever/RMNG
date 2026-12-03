@@ -266,8 +266,8 @@ The APK (Android application package) files land here:
 | Phone | `watch/phone/build/outputs/apk/release/phone-release.apk` | `watch/phone/build/outputs/apk/debug/phone-debug.apk` |
 
 The release APKs are minified with R8 and carry a Baseline Profile, a list of the classes and
-methods that Android compiles ahead of time. Both apps, debug and release, are versionCode 3,
-versionName 0.2.1. The build also writes the watch's profile as a separate file,
+methods that Android compiles ahead of time. Both apps, debug and release, are versionCode 4,
+versionName 0.2.2. The build also writes the watch's profile as a separate file,
 `watch/wear/build/outputs/apk/release/baselineProfiles/0/wear-release.dm`, for the install in
 [Watch over Wi-Fi](#watch-over-wi-fi).
 

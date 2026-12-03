@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Resources the release build's resource shrinker must keep. The shrinker reads tools:keep only
+  from files in res/raw. Nothing in code reads android_wear_capabilities: Google Play services
+  reads it from the installed APK, and the watch finds the phone relay by it (RelayPaths.CAPABILITY).
+-->
+<resources xmlns:tools="http://schemas.android.com/tools"
+    tools:keep="@array/android_wear_capabilities" />
