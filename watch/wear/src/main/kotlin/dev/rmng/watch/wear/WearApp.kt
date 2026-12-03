@@ -18,6 +18,12 @@ import dev.rmng.watch.wear.io.RemotePhoneOpener
 import dev.rmng.watch.wear.io.Speaker
 import dev.rmng.watch.wear.net.Connection
 import dev.rmng.watch.wear.net.SwitchingTransport
+import android.os.SystemClock
+import dev.rmng.watch.wear.talk.AndroidTalkPlatform
+import dev.rmng.watch.wear.talk.ServiceTalkHost
+import dev.rmng.watch.wear.talk.TalkCall
+import dev.rmng.watch.wear.talk.TalkConfig
+import dev.rmng.watch.wear.talk.TalkController
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -54,6 +60,27 @@ class AppGraph(context: Context) {
     val fleet by lazy { FleetRepository(api, summaryCache, surfaces, haptics, scope, fleetBeats) }
     val face by lazy { facePush(app) }
     val phone: PhoneOpener by lazy { RemotePhoneOpener(app) }
+
+    /**
+     * Talk, the voice call with Gemini about one session. Each call runs on a scope of its own,
+     * one coroutine at a time off the main thread, which it cancels when it ends.
+     */
+    val talk by lazy {
+        TalkController(ServiceTalkHost(app)) { target, shown, onStopped ->
+            val callScope = CoroutineScope(SupervisorJob() + Dispatchers.Default.limitedParallelism(1))
+            TalkCall(
+                target = target,
+                api = api,
+                platform = AndroidTalkPlatform(app),
+                scope = callScope,
+                haptics = haptics::play,
+                shown = shown,
+                clock = SystemClock::elapsedRealtime,
+                config = TalkConfig(fullDuplex = prefs.value.talkFullDuplex),
+                onStopped = onStopped,
+            )
+        }
+    }
 }
 
 val Context.graph: AppGraph get() = (applicationContext as WearApp).graph

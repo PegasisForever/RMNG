@@ -18,7 +18,9 @@ import androidx.core.content.ContextCompat
 import androidx.wear.compose.foundation.lazy.items
 import androidx.wear.compose.material3.Button
 import androidx.wear.compose.material3.ButtonDefaults
+import androidx.wear.compose.material3.SwitchButton
 import androidx.wear.compose.material3.Text
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.rmng.watch.wear.graph
 import dev.rmng.watch.wear.talk.VoiceProbe
 import kotlinx.coroutines.Job
@@ -27,6 +29,9 @@ import kotlinx.coroutines.launch
 /**
  * Settings, Voice test: runs [VoiceProbe] and lists what it found. Every line is also in
  * `adb logcat -s RmngVoiceProbe`. Leaving the screen stops the run and releases the mic.
+ *
+ * Under the results sits Talk's full duplex switch, off by default, kept here because the
+ * test's echo canceler line is what decides it.
  */
 @Composable
 fun VoiceProbeScreen() {
@@ -57,6 +62,7 @@ fun VoiceProbeScreen() {
     DisposableEffect(Unit) { onDispose { job?.cancel() } }
 
     val running = job?.isActive == true
+    val prefs by graph.prefs.collectAsStateWithLifecycle()
     ListScreen { spec ->
         item { Title("Voice test", spec) }
         item {
@@ -89,5 +95,15 @@ fun VoiceProbeScreen() {
         }
         items(lines) { line -> InfoLine(line, spec, maxLines = 8) }
         if (lines.isNotEmpty()) item { InfoLine("All lines: adb logcat -s ${VoiceProbe.TAG}", spec) }
+        item {
+            SwitchButton(
+                checked = prefs.talkFullDuplex,
+                onCheckedChange = { on -> scope.launch { graph.settings.setTalkFullDuplex(on) } },
+                modifier = Modifier.listItem(this, spec),
+                transformation = surface(spec),
+                label = { Text("Talk full duplex") },
+                secondaryLabel = { Text("Mic open while Gemini talks. Only with the echo canceler on", maxLines = 3) },
+            )
+        }
     }
 }

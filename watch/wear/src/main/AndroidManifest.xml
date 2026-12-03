@@ -13,6 +13,11 @@
     <!-- The voice orb listens through the in-app SpeechRecognizer. Runtime permission. -->
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
+    <!-- Talk: a microphone foreground service while a call runs, and its one notification
+         with End. Runtime permission, asked for with the microphone when a call starts. -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <!-- Watch Face Push: Settings installs the bundled RMNG watch face. -->
     <uses-permission android:name="com.google.wear.permission.PUSH_WATCH_FACES" />
     <!-- Sets the pushed face as the watch face, once. Runtime permission. -->
@@ -107,6 +112,12 @@
             android:exported="true"
             android:launchMode="singleTop"
             android:taskAffinity="" />
+
+        <!-- Talk: runs only during a call, started from the session screen. -->
+        <service
+            android:name=".talk.TalkService"
+            android:exported="false"
+            android:foregroundServiceType="microphone" />
 
         <!-- The phone's /rmng/config and /rmng/summary data items. -->
         <service

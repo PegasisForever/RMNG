@@ -76,6 +76,20 @@ class OkHttpLiveConnector(private val client: OkHttpClient) : LiveConnector {
 
 class LiveSocketException(message: String, cause: Throwable? = null) : Exception(message, cause)
 
+/** A call's link to Gemini Live as [TalkCall] uses it: [LiveClient] in the app, a fake in tests. */
+interface LiveLink {
+    val state: StateFlow<LiveClient.State>
+    val link: StateFlow<LiveClient.Link>
+    /** Every server event, in order. One collector. */
+    val events: Flow<LiveEvent>
+    fun start(first: VoiceSession)
+    fun sendAudio(frame: String): Boolean
+    fun audioStreamEnd(): Boolean
+    fun sendText(text: String, turnComplete: Boolean): Boolean
+    fun sendToolResponse(responses: List<FunctionResponse>): Boolean
+    fun close()
+}
+
 /**
  * One Talk call's connection to Gemini Live, across reconnects.
  *
@@ -100,7 +114,7 @@ class LiveClient(
     private val mint: suspend () -> VoiceSession,
     private val clock: () -> Long = System::currentTimeMillis,
     private val config: Config = Config(),
-) {
+) : LiveLink {
     data class Config(
         val vad: LiveProtocol.Vad = LiveProtocol.Vad(),
         val maxReconnects: Int = 3,
@@ -125,13 +139,13 @@ class LiveClient(
     enum class Link { NORMAL, SLOW, STALLED }
 
     private val _state = MutableStateFlow<State>(State.Idle)
-    val state: StateFlow<State> = _state.asStateFlow()
+    override val state: StateFlow<State> = _state.asStateFlow()
     private val _link = MutableStateFlow(Link.NORMAL)
-    val link: StateFlow<Link> = _link.asStateFlow()
+    override val link: StateFlow<Link> = _link.asStateFlow()
 
     private val eventChannel = Channel<LiveEvent>(Channel.UNLIMITED)
     /** Every server event, in order. One collector. */
-    val events: Flow<LiveEvent> = eventChannel.receiveAsFlow()
+    override val events: Flow<LiveEvent> = eventChannel.receiveAsFlow()
 
     /** Send queue figures for the device probe. */
     val maxQueueBytes = AtomicLong()
@@ -166,7 +180,7 @@ class LiveClient(
     private val timers = mutableListOf<Job>()
 
     /** Opens the call on [first], the token the caller minted. */
-    fun start(first: VoiceSession) {
+    override fun start(first: VoiceSession) {
         check(loop == null) { "already started" }
         session = first
         loop = scope.launch {
@@ -183,7 +197,7 @@ class LiveClient(
      * Sends one encoded audio frame (see [AudioFrameEncoder]). False when it was dropped: no
      * live connection, or the send queue is stalled.
      */
-    fun sendAudio(frame: String): Boolean {
+    override fun sendAudio(frame: String): Boolean {
         val s = live ?: return drop()
         val queued = s.queueSize()
         maxQueueBytes.accumulateAndGet(queued, ::maxOf)
@@ -210,17 +224,17 @@ class LiveClient(
     }
 
     /** Tells the server the audio paused, so it flushes what it cached. */
-    fun audioStreamEnd(): Boolean = live?.send(LiveProtocol.audioStreamEnd()) == true
+    override fun audioStreamEnd(): Boolean = live?.send(LiveProtocol.audioStreamEnd()) == true
 
     /** A user turn of text. [turnComplete] false: context the model reads without answering. */
-    fun sendText(text: String, turnComplete: Boolean): Boolean =
+    override fun sendText(text: String, turnComplete: Boolean): Boolean =
         live?.send(LiveProtocol.clientContent(text, turnComplete)) == true
 
-    fun sendToolResponse(responses: List<FunctionResponse>): Boolean =
+    override fun sendToolResponse(responses: List<FunctionResponse>): Boolean =
         live?.send(LiveProtocol.toolResponse(responses)) == true
 
     /** Ends the call: closes the socket and stops every timer. */
-    fun close() {
+    override fun close() {
         if (closing) return
         closing = true
         live = null
