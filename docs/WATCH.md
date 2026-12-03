@@ -764,6 +764,8 @@ Reply of an alerting notification. Picking it, or replying "show on desk" in any
 text to the clone. The phone calls `POST /api/activate` for the clone, which selects it on every
 open desk. Selecting a clone also clears its `unread` on the server, so the phone makes no
 separate mark seen call. Then the notification goes, as with Mark seen. It has 9 seconds too.
+While the clone stays selected, its stops raise no alerts, the same as after a tap on the
+notification. Its stops alert again once a desk selects another clone.
 When it fails, the notification adds "Not shown on desk: <reason>".
 
 The second choice is Mark seen. Picking it, or replying "mark seen" in any case, works as the
@@ -821,13 +823,18 @@ session's stream cannot reach the server, and on a session that ended.
 When you tell Gemini what to do, a card rises with the exact action, such as "Answer 2. Move to
 the server store", and the watch plays two clicks. Then either:
 
-- **Say yes.** Gemini asks a yes or no question. Answer it after Gemini has finished. The watch
-  shows a 2 second ring around Confirm, with Undo. When the ring fills, the action runs. Undo,
-  talking, or lowering your wrist stops it.
-- **Tap Confirm, or double pinch.** The action runs at once.
+- **Say yes.** Gemini asks a yes or no question. Answer it after Gemini has finished. Only
+  your reply to Gemini's latest question counts: when Gemini reads the session again, what you
+  said before no longer does. Once Gemini's voice has played out, the watch shows a 2 second
+  ring around Confirm, with Undo. When the ring fills, the action runs. Undo, saying anything
+  but more yes, naming another option, or lowering your wrist stops it.
+- **Tap Confirm, or double pinch.** The action runs at once. A card takes neither for its first
+  0.6 seconds, so a tap meant for End or for an earlier card does nothing.
 
-Cancel on the card drops the action and tells Gemini. A permission prompt that runs a
-destructive command shows "Needs a tap": only Confirm runs it. Nothing runs while the screen is
+Cancel on the card drops the action and tells Gemini. Gemini does not answer a menu that
+asks several questions: answer it with the number keys or at the desk. A permission prompt that runs a
+destructive command shows "Needs a tap": only Confirm runs it. So does a prompt a subagent
+asks, because the server cannot see its command. Nothing runs while the screen is
 dimmed or off. Gemini asks you to raise your wrist. A delivered action plays the confirm
 haptic. A refusal, a failure or an unsure result plays the heavy click, and Gemini says what
 happened. An action that timed out is never sent again.
@@ -843,8 +850,9 @@ knows it came from speech.
 - After 3 minutes with neither of you talking, Gemini asks whether to keep talking. After about
   5 minutes the call ends. While the host agent works on a job you gave it during the call, the
   call waits up to 10 minutes.
-- When a phone call takes the audio, the call pauses. If the audio is not back within a minute,
-  the call ends.
+- When a phone call takes the audio, also one that was on before the call started, the call
+  pauses: Gemini is silent and hears nothing, and its news waits. If the audio is not back
+  within a minute, the call ends.
 
 The watch plays one low tick, and returns to the session. The mic, the speaker, the socket, the
 Wi-Fi request and the wake lock are released at once.
@@ -857,8 +865,11 @@ Wi-Fi request and the wake lock are released at once.
 | Talk is off in RMNG Settings | Talk is turned off on the server | Turn it on in the web app's Settings |
 | Gemini unreachable | The server could not get a token from Google. Google's first line follows | Try again |
 | Can't reach RMNG | The token request did not reach the server | Check the path on the fleet screen, then Try again |
+| Session not found | The server has no such clone or session | Close, then pick the session again on the fleet screen |
+| Talk did not start | The server answered with another error, such as an archived clone, or the request outran the phone relay's 15 seconds. The server's line follows | If Try again shows, try again. Otherwise fix what the line says |
+| Update the RMNG server | The server is older than Talk and has no `/api/voice` routes. It answers HTTP 405 | Deploy the server from the same release as the watch app |
 | Microphone unavailable | Another app holds the mic, or the mic stopped | Try again |
-| Connection lost | The connection to Gemini dropped and did not come back after 3 tries | Try again |
+| Connection lost | The connection to Gemini dropped and did not come back after 3 tries in a row. A connection that stays up 30 seconds starts the count over | Try again |
 
 While the call reconnects, the captions say "Reconnecting". "Slow connection" means the audio
 backs up on the way out, over half a second of it. Past 2 seconds, the watch drops your audio
@@ -872,9 +883,10 @@ screen off. The watch asks for no Live Update or Ongoing Activity.
 
 To save the watch's battery and CPU, the watch does no audio processing of its own beyond the
 platform's echo canceler and noise suppressor. It records at 16 kHz and plays at 24 kHz with no
-resampling. It sends 40 ms frames and leaves voice detection to Gemini. If Wi-Fi is up, the
-call uses it, else the watch asks for Wi-Fi for up to 3 seconds, else it uses the default
-network. Nothing of Talk runs when no call does.
+resampling. It sends 40 ms frames and leaves voice detection to Gemini. The call asks for Wi-Fi and waits
+up to 3 seconds for it. With Wi-Fi it keeps that request for the whole call, so Wi-Fi stays up
+with the screen off. Without Wi-Fi, or once Wi-Fi goes, it reconnects over the default network.
+Nothing of Talk runs when no call does.
 
 ## Desk remote
 

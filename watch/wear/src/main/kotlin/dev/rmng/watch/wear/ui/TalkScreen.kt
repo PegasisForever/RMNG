@@ -41,6 +41,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.rememberCoroutineScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -109,7 +110,8 @@ class TalkActions(
     val end: () -> Unit = {},
     /** A tap or double pinch while Gemini talks. */
     val interrupt: () -> Unit = {},
-    val confirm: () -> Unit = {},
+    /** Confirm on the card of the proposal with this id. */
+    val confirm: (String) -> Unit = {},
     val cancel: () -> Unit = {},
     val undo: () -> Unit = {},
     val retry: () -> Unit = {},
@@ -163,6 +165,8 @@ fun TalkOverlay(call: TalkCall, session: AgentSession?) {
  * - Captions: Gemini's words in `--on-surface`, the operator's in `--mine-tx`, what the
  *   operator is saying now at the end. The newest stay at the bottom, and the crown scrolls back.
  * - A proposal rises as a card from the bottom with its exact action, Cancel and Confirm.
+ *   Confirm takes a tap or pinch only once the card is fully up and has shown for
+ *   [TalkCall.CONFIRM_ARM_MS], so a touch aimed at End or at the card before cannot run it.
  *   During the countdown a ring fills around Confirm and Undo replaces Cancel.
  * - While Gemini talks and no card shows, a tap anywhere or a double pinch stops it and opens
  *   the mic.
@@ -264,8 +268,17 @@ fun TalkView(
             EndButton(actions.end, Modifier.align(Alignment.BottomCenter))
         }
         if (card != null) {
+            // Armed per proposal: a new card in the same spot starts over.
+            var dwelt by remember(card.id) { mutableStateOf(false) }
+            LaunchedEffect(card.id) {
+                delay(TalkCall.CONFIRM_ARM_MS)
+                dwelt = true
+            }
+            val armed = dwelt && cardShown >= 0.99f
             ProposalCard(
                 text = card.card,
+                armed = armed,
+                onConfirm = { if (armed) actions.confirm(card.id) },
                 tapOnly = card.tapOnly,
                 countdown = ui.countdown,
                 confirming = ui.confirming,
@@ -476,6 +489,9 @@ private fun EndButton(onEnd: () -> Unit, modifier: Modifier) {
 @Composable
 private fun ProposalCard(
     text: String,
+    /** Confirm takes taps and pinches. */
+    armed: Boolean,
+    onConfirm: () -> Unit,
     tapOnly: Boolean,
     countdown: dev.rmng.watch.wear.talk.Countdown?,
     confirming: Boolean,
@@ -524,10 +540,10 @@ private fun ProposalCard(
                             "Confirm",
                             RmngColors.Mine,
                             RmngColors.OnMine,
-                            enabled = countdown == null && !confirming,
+                            enabled = countdown == null && !confirming && armed,
                             faded = confirming,
                             pinch = pinch,
-                            onClick = actions.confirm,
+                            onClick = onConfirm,
                         )
                     }
                 }

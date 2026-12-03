@@ -49,7 +49,8 @@ data class Proposal(
  * tool call that made it, or by age (over [MAX_AGE_MS]) drops it. The operator's agreement
  * counts only from input transcription that arrived after the model's audio finished playing
  * following the proposal, so a yes said over the read-back, or meant for an earlier
- * proposal, never counts.
+ * proposal, never counts. A read tool call after that ([restartWindow]) starts the window over:
+ * the conversation moved on, so only the reply to the model's next question counts.
  */
 class Proposals(private val clock: () -> Long) {
     private var current: Proposal? = null
@@ -86,6 +87,17 @@ class Proposals(private val clock: () -> Long) {
         return p.takeIf { it.id == id }
     }
 
+    /**
+     * Claims proposal [id] to run it: returns it and drops it, when it is the current one and not
+     * over [MAX_AGE_MS] old. Only one caller gets it, so a tap and a spoken yes cannot both run it.
+     */
+    @Synchronized
+    fun take(id: String): Proposal? {
+        val p = live(id) ?: return null
+        drop()
+        return p
+    }
+
     @Synchronized
     fun cancel(id: String): Boolean {
         if (current?.id != id) return false
@@ -111,6 +123,18 @@ class Proposals(private val clock: () -> Long) {
             heard.setLength(0)
             publish()
         }
+    }
+
+    /**
+     * The model read the session again after the window opened: what the operator said so far
+     * answered something else. The window opens again when the model's next audio plays out.
+     */
+    @Synchronized
+    fun restartWindow() {
+        if (current == null || listeningFrom == null) return
+        listeningFrom = null
+        heard.setLength(0)
+        publish()
     }
 
     /**
@@ -174,7 +198,9 @@ class Proposals(private val clock: () -> Long) {
  * transcription, so it costs the watch nothing and does not trust the model's judgment.
  *
  * Agreement needs at least one affirmative word or phrase, said naturally: "yes", "yeah do
- * that", "sure, go with two", "sounds good", "go ahead". Any negation or hedge makes it no:
+ * that", "sure, go with two", "sounds good", "go ahead". "Please", "right" and "fine" count only
+ * inside a phrase such as "please do" or "that's fine", since they often start a request
+ * ("please explain option two"). Any negation or hedge makes it no:
  * "yes, wait", "no, yes", "yes but only this time", "I guess", "hmm", or a question. For an
  * answer, naming an option number other than the proposed one makes it no too.
  */
@@ -187,15 +213,15 @@ object Affirmation {
 
     private val YES_WORDS = setOf(
         "yes", "yeah", "yea", "yep", "yup", "ya", "yah", "sure", "ok", "okay", "okey", "alright",
-        "correct", "right", "affirmative", "absolutely", "definitely", "certainly", "confirm",
-        "confirmed", "approve", "approved", "proceed", "perfect", "exactly", "fine", "agreed",
-        "please",
+        "correct", "affirmative", "absolutely", "definitely", "certainly", "confirm",
+        "confirmed", "approve", "approved", "proceed", "perfect", "exactly", "agreed",
     )
     private val YES_PHRASES = listOf(
         "do it", "do that", "go ahead", "go for it", "go with", "send it", "send that", "sounds good",
         "sounds right", "that's right", "thats right", "that's it", "please do", "let's do it",
         "lets do it", "uh huh", "mm hmm", "of course", "all right", "works for me", "that works",
-        "make it so", "ship it", "pick that", "pick it", "go on",
+        "make it so", "ship it", "pick that", "pick it", "go on", "that's fine", "thats fine",
+        "fine by me",
     )
     private val NO_WORDS = setOf(
         "no", "nope", "nah", "not", "don't", "dont", "stop", "wait", "cancel", "never",

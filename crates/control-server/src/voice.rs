@@ -7,7 +7,7 @@
 //!   spoken brief of what it asks and of the host agent's last reply, has
 //!   [`crate::voice_prompt`] write the system instruction, and mints a Gemini ephemeral token
 //!   that locks the model, the generation config, the system instruction and the tools. The
-//!   watch opens the Live WebSocket itself with the token, so the API key never leaves here.
+//!   watch opens the Live WebSocket itself with the token, so the watch never gets the key.
 //! - `POST /api/voice/read` serves the read tools with text already cut for speech.
 //! - `GET /api/voice/events` follows the session and the host chat and sends ready notes.
 //!
@@ -70,6 +70,9 @@ const HOST_SUMMARY_MAX: usize = 300;
 const CONTEXT_RECORDS: usize = 20;
 /// The longest Google error line passed on.
 const ERROR_LINE_MAX: usize = 300;
+/// How long a mid-call note waits for the whole input of a new question or prompt. Without it
+/// the note goes out with the hook's 400 characters.
+const NOTE_READ_TIMEOUT: Duration = Duration::from_secs(3);
 /// The `ping` cadence of `GET /api/voice/events`.
 const PING_EVERY: Duration = Duration::from_secs(5);
 
@@ -244,8 +247,12 @@ async fn notes(
             ev = follower.next() => match ev {
                 Followed::Rec(r) => voice_prompt::record_note(&r),
                 Followed::Session(s) => {
-                    let note = voice_prompt::session_note(&before, &s);
-                    before = *s;
+                    let mut now = *s;
+                    if voice_prompt::asks_anew(&before, &now) {
+                        with_full(&app, &clone, &mut now).await;
+                    }
+                    let note = voice_prompt::session_note(&before, &now);
+                    before = now;
                     note
                 }
                 Followed::Gone => {
@@ -280,6 +287,24 @@ async fn notes(
         {
             return;
         }
+    }
+}
+
+/// Sets `now.pending.full` from a fresh read of the session, as the call's start context has
+/// it, when that read sees the same open call within [`NOTE_READ_TIMEOUT`]. The tail's view
+/// never carries `full`, and a long question's options are past the hook's 400 characters.
+pub(crate) async fn with_full(app: &App, clone: &str, now: &mut AgentSession) {
+    let read = tokio::time::timeout(
+        NOTE_READ_TIMEOUT,
+        crate::sessions::detail_of(app, clone, &now.id, 0, false),
+    )
+    .await;
+    if let (Some(p), Ok(Ok(d))) = (now.pending.as_mut(), read)
+        && let Some(fresh) = d.session.pending
+        && fresh.tool == p.tool
+        && fresh.input == p.input
+    {
+        p.full = fresh.full;
     }
 }
 
@@ -416,15 +441,15 @@ async fn judge(
     max: usize,
     limit: Duration,
 ) -> Option<String> {
-    let (backend, _, _) = crate::stuck::backend(app).await;
-    let backend = backend?;
-    let answer = tokio::time::timeout(
-        limit,
-        crate::stuck::complete_text(&app.http, &backend, system, input.trim()),
-    )
+    // The limit covers getting the backend too: a Codex token refresh can take seconds.
+    let answer = tokio::time::timeout(limit, async {
+        let backend = crate::stuck::backend(app).await.0?;
+        crate::stuck::complete_text(&app.http, &backend, system, input.trim())
+            .await
+            .ok()
+    })
     .await
-    .ok()?
-    .ok()?;
+    .ok()??;
     plain(&answer, max)
 }
 
@@ -592,7 +617,9 @@ pub(crate) fn token_of(status: u16, body: &str) -> Result<String, HttpError> {
 /// The facts a proposal is checked against, with a key that changes whenever the status, the
 /// pending call or the last status change does.
 pub(crate) fn state_of(s: &AgentSession, cfg: &VoiceConfig) -> VoiceState {
-    let first = voice_prompt::questions(s).into_iter().next();
+    let qs = voice_prompt::questions(s);
+    let question_count = qs.len() as u32;
+    let first = qs.into_iter().next();
     let destructive = voice_prompt::destructive(s);
     // `full` stays out of the key: a read of it that timed out must not look like a new
     // question. The hook's input and the status change time identify the prompt.
@@ -615,10 +642,12 @@ pub(crate) fn state_of(s: &AgentSession, cfg: &VoiceConfig) -> VoiceState {
         options: first
             .map(|q| q.options.into_iter().map(|(label, _)| label).collect())
             .unwrap_or_default(),
+        question_count,
         send: s.send,
         keys: s.keys,
         destructive,
-        tap_only: destructive && cfg.tap_only_destructive,
+        // A subagent's prompt is tap only whatever the setting: nobody heard what it runs.
+        tap_only: (destructive && cfg.tap_only_destructive) || voice_prompt::hidden_prompt(s),
         key: format!("{:016x}", h.0),
     }
 }
@@ -662,7 +691,12 @@ pub(crate) async fn probe(app: &App, key_override: &str) -> (bool, String) {
     if key.is_empty() {
         return (false, "no Gemini API key is set".to_string());
     }
-    let setup = live_setup(&cfg.voice, "Say hello.", &[]);
+    // Every declaration goes along, so a schema Google refuses fails the test, not a call.
+    let setup = live_setup(
+        &cfg.voice,
+        "Say hello.",
+        &voice_prompt::tool_declarations(voice_prompt::KNOWN_TOOLS),
+    );
     let body = token_request(&setup, now_secs());
     match mint(&app.http, AUTH_TOKENS_URL, &key, &body).await {
         Ok(_) => (
@@ -921,7 +955,27 @@ mod tests {
         let st = state_of(&idle, &cfg);
         assert_ne!(st.key, state_of(&session(AgentKind::Claude), &cfg).key);
         assert!(st.options.is_empty());
+        assert_eq!(st.question_count, 0);
         assert_eq!(st.waiting_for, None);
+    }
+
+    #[test]
+    fn the_state_counts_the_menus_questions() {
+        let cfg = VoiceConfig::default();
+        assert_eq!(
+            state_of(&session(AgentKind::Claude), &cfg).question_count,
+            1
+        );
+        let mut two = session(AgentKind::Claude);
+        two.pending.as_mut().unwrap().full = Some(
+            r#"{"questions":[{"question":"Which?","options":[{"label":"A"},{"label":"B"}]},
+            {"question":"Migrate?","options":[{"label":"Yes"},{"label":"No"}]}]}"#
+                .into(),
+        );
+        let st = state_of(&two, &cfg);
+        assert_eq!(st.question_count, 2);
+        // The first question still names the menu for the model.
+        assert_eq!(st.options, ["A", "B"]);
     }
 
     #[test]
@@ -941,6 +995,45 @@ mod tests {
         };
         let st = state_of(&s, &off);
         assert!(st.destructive && !st.tap_only);
+    }
+
+    /// The hook's input names the call that asks. A `full` that reads harmless cannot make
+    /// a destructive prompt allowable by voice.
+    #[test]
+    fn a_destructive_hook_input_stays_tap_only_whatever_full_says() {
+        let mut s = session(AgentKind::Claude);
+        s.pending = Some(SessionPending {
+            tool: "Bash".into(),
+            input: Some("rm -rf dist".into()),
+            full: Some(r#"{"command":"npm run build"}"#.into()),
+        });
+        let st = state_of(&s, &VoiceConfig::default());
+        assert!(st.destructive && st.tap_only);
+    }
+
+    /// While a subagent asks, the main agent's open call is its `Agent` or `Task` call, and
+    /// the server cannot see the subagent's command. Allowing it takes a tap, even with the
+    /// destructive rule off.
+    #[test]
+    fn a_subagents_prompt_is_tap_only() {
+        let off = VoiceConfig {
+            tap_only_destructive: false,
+            ..VoiceConfig::default()
+        };
+        for tool in ["Agent", "Task"] {
+            let mut s = session(AgentKind::Claude);
+            s.waiting_for = Some("permission prompt".into());
+            s.pending = Some(SessionPending {
+                tool: tool.into(),
+                input: Some("Push the fix".into()),
+                full: Some(r#"{"description":"Push the fix","prompt":"git push"}"#.into()),
+            });
+            for cfg in [VoiceConfig::default(), off.clone()] {
+                let st = state_of(&s, &cfg);
+                assert!(st.tap_only, "{tool}");
+                assert!(!st.destructive, "{tool}");
+            }
+        }
     }
 
     #[test]

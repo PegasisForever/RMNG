@@ -1964,6 +1964,16 @@ impl CloneFacts<'_> {
     pub(crate) fn transcript_path(&self, id: &str) -> Option<&Path> {
         self.silence.get(id).and_then(|t| t.path.as_deref())
     }
+
+    /// The tool use id of session `sid`'s newest open main-agent call: the call that
+    /// [`build_session_view`] lists last with `by: "main agent"`.
+    pub(crate) fn main_call_id(&self, sid: &str) -> Option<&str> {
+        self.tools
+            .iter()
+            .filter(|t| t.session_id.as_deref() == Some(sid))
+            .rfind(|t| t.agent_id.is_none())
+            .and_then(|t| t.tool_use_id.as_deref())
+    }
 }
 
 /// Every live session in one clone, each with the agent it belongs to, plus the hook log and
@@ -4266,6 +4276,29 @@ mod tests {
         let live = in_flight_tools(&events);
         assert_eq!(live.len(), 1);
         assert_eq!(live[0].agent_id.as_deref(), Some("a2"));
+    }
+
+    /// The id of the call the view lists last as the main agent's, never a subagent's or
+    /// another session's.
+    #[test]
+    fn the_main_call_id_is_the_newest_open_main_agent_call() {
+        let root = fake_clone("maincall");
+        let mut first = event("PreToolUse", "s", None);
+        first.tool_use_id = Some("t1".into());
+        first.ts = 100.0;
+        let mut second = first.clone();
+        second.tool_use_id = Some("t2".into());
+        second.ts = 101.0;
+        let sub = subagent_call("a1", "t3", 102.0);
+        let mut theirs = first.clone();
+        theirs.session_id = Some("other".into());
+        theirs.tool_use_id = Some("t4".into());
+        let events = [first, second, sub, theirs];
+        let facts = CloneFacts::read(&root, &events, 200.0);
+        assert_eq!(facts.main_call_id("s"), Some("t2"));
+        assert_eq!(facts.main_call_id("other"), Some("t4"));
+        assert_eq!(facts.main_call_id("none"), None);
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]

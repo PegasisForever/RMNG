@@ -25,6 +25,8 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.selects.select
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.contentOrNull
 
 /** The session a call is about, and its title for the screen and the notification. */
 data class TalkTarget(val clone: String, val sid: String, val title: String)
@@ -117,8 +119,11 @@ data class TalkConfig(
  *
  * - Server events: audio to [CallAudio], transcription to the captions and final input pieces
  *   to [Proposals.onInputTranscript], tool calls to [TalkTools.handle], cancellations to
- *   [Proposals.cancelCalls]. Playback that drains after a proposal opens its agreement window
- *   ([Proposals.onPlaybackDone]). A server interruption flushes playback.
+ *   [Proposals.cancelCalls]. A cancelled `confirm_action` that still runs drops its proposal,
+ *   so it stops. Playback that drains after a proposal opens its agreement window
+ *   ([Proposals.onPlaybackDone]). A server interruption flushes playback and stops a countdown.
+ * - A link that leaves Ready ends the model's open turn: what is queued plays out, and the mic
+ *   opens after it, since the new connection does not finish the old turn.
  * - `GET /api/voice/events` notes: silent ones go out at once as context. Spoken ones, the
  *   watch's own cues and a tap's [TalkTools.tapNote] wait until neither side has spoken for
  *   [TalkConfig.quietMs], then go out as one turn.
@@ -126,8 +131,11 @@ data class TalkConfig(
  *   whether to keep talking. The call ends at [TalkConfig.endMs], or [TalkConfig.hostEndMs]
  *   while the host agent works on a job from this call. The model's answer to the cue does
  *   not count as talking.
- * - The countdown ([ConfirmUi]) shows on the card. Undo, the screen dimming or turning off
- *   stops it.
+ * - The countdown ([ConfirmUi]) shows on the card once the model's audio played out, so the
+ *   mic hears the whole window. Undo, the screen dimming or turning off stops it.
+ * - Confirm on the card names the proposal it was pressed for, and does nothing in the first
+ *   [CONFIRM_ARM_MS] a proposal shows, so a touch or pinch meant for something else cannot run it.
+ * - Audio focus lost, also before the audio opened: playback and the mic pause, and cues wait.
  *
  * Everything runs in [scope], which should run one coroutine at a time: the call's state needs
  * no lock. The audio threads reach it only through [Proposals], which is thread safe, and
@@ -175,8 +183,13 @@ class TalkCall(
     private val silent = mutableListOf<String>()
     private val cancelled = HashSet<String>()
     private var toolsRunning = 0
+    /** Each `confirm_action` call that runs, to the proposal it confirms. */
+    private val confirmsRunning = HashMap<String, String>()
     private var undo: CompletableDeferred<Boolean>? = null
     private var focusJob: Job? = null
+    private var focusLost = false
+    /** When the card's current proposal first showed. */
+    private var cardAt = Long.MIN_VALUE / 2
 
     /** The orb's level: the model's playback while it talks, else the mic. Any thread. */
     fun level(): Float {
@@ -216,7 +229,12 @@ class TalkCall(
             return
         }
         audio = a
-        tools = TalkTools(api, target.clone, target.sid, session, proposals, ::screenAwake, this, onEnd = ::endAfterGoodbye)
+        // Focus went while the token was minted.
+        if (focusLost) a.pause(true)
+        tools = TalkTools(
+            api, target.clone, target.sid, session, proposals, ::screenAwake, this,
+            onEnd = ::endAfterGoodbye, cancelled = { it in cancelled },
+        )
         _ui.update { it.copy(phase = TalkPhase.CONNECTING) }
         scope.launch { l.events.collect(::onEvent) }
         scope.launch { l.state.collect(::onLinkState) }
@@ -248,11 +266,23 @@ class TalkCall(
                 silent.clear()
                 flushCues()
             }
-            is LiveClient.State.Connecting -> if (everLive) _ui.update { it.copy(phase = TalkPhase.RECONNECTING) }
-            is LiveClient.State.Reconnecting -> _ui.update { it.copy(phase = TalkPhase.RECONNECTING) }
+            is LiveClient.State.Connecting -> if (everLive) {
+                linkLeft()
+                _ui.update { it.copy(phase = TalkPhase.RECONNECTING) }
+            }
+            is LiveClient.State.Reconnecting -> {
+                linkLeft()
+                _ui.update { it.copy(phase = TalkPhase.RECONNECTING) }
+            }
             is LiveClient.State.Closed -> s.error?.let { fail(TalkFailure("Connection lost", it, retry = true)) }
             LiveClient.State.Idle -> Unit
         }
+    }
+
+    /** The connection went: no turnComplete will end the model's open turn, so it ends here. */
+    private fun linkLeft() {
+        audio?.modelTurnEnded()
+        modelLine = null
     }
 
     private fun onEvent(e: LiveEvent) {
@@ -283,6 +313,8 @@ class TalkCall(
                 audio?.flush()
                 modelLine = null
                 setTurn(Turn.NONE)
+                // The server heard the operator speak: that stops a countdown.
+                undo?.complete(false)
             }
             LiveEvent.GenerationComplete -> audio?.modelTurnEnded()
             LiveEvent.TurnComplete -> {
@@ -293,6 +325,8 @@ class TalkCall(
             is LiveEvent.ToolCallCancellation -> {
                 cancelled += e.ids
                 proposals.cancelCalls(e.ids)
+                // A confirmation the server withdrew must not run: its proposal goes.
+                e.ids.forEach { id -> confirmsRunning[id]?.let { proposals.cancel(it) } }
             }
             else -> Unit
         }
@@ -360,24 +394,33 @@ class TalkCall(
 
     private suspend fun runTool(c: FunctionCall) {
         val t = tools ?: return
+        if (c.id in cancelled) return
         toolsRunning++
         lastActivity = clock()
-        val kind = if (c.name == "confirm_action") proposals.card.value?.kind else null
+        val confirms = if (c.name == "confirm_action") (c.args["proposal_id"] as? JsonPrimitive)?.contentOrNull.orEmpty() else null
+        val target = confirms?.let { id -> proposals.card.value?.takeIf { it.id == id } }
+        if (confirms != null) confirmsRunning[c.id] = confirms
         val r = try {
             t.handle(c)
         } finally {
             toolsRunning--
+            confirmsRunning.remove(c.id)
             lastActivity = clock()
         }
         if (stopped) return
         if (c.id in cancelled) {
             // Cancelled while it ran: a proposal it made goes too, and no answer is sent.
             proposals.cancelCalls(listOf(c.id))
+            // An action that ran anyway is told, so the model does not offer it again.
+            if (target != null && (r.response["ok"] != null || r.response["unsure"] != null)) {
+                delivered(r.response, target.kind)
+                cue(t.ranNote(target.card, r.response))
+            }
             return
         }
         if (c.name.startsWith("propose_") && r.response["proposal_id"] != null) audioSinceProposal = false
         link?.sendToolResponse(listOf(r))
-        if (c.name == "confirm_action") delivered(r.response, kind)
+        if (confirms != null) delivered(r.response, target?.kind)
     }
 
     private fun delivered(result: JsonObject, kind: ProposalKind?) {
@@ -390,12 +433,18 @@ class TalkCall(
     }
 
     private fun onCard(p: Proposal?) {
-        if (p != null && p.id != lastCard && !stopped) haptics(Haptic.NEEDS_YOU)
+        if (p != null && p.id != lastCard) {
+            cardAt = clock()
+            if (!stopped) haptics(Haptic.NEEDS_YOU)
+        }
         lastCard = p?.id
         _ui.update { it.copy(card = p) }
     }
 
     override suspend fun countdown(p: Proposal, ms: Long): Boolean {
+        // The ring starts once the model's audio played out: in half duplex the mic is closed
+        // while it plays, and the operator must be heard for the whole window.
+        withTimeoutOrNull(DRAIN_WAIT_MS) { while (audio?.modelSpeaking == true) delay(DRAIN_POLL_MS) }
         val stop = CompletableDeferred<Boolean>()
         undo = stop
         _ui.update { it.copy(countdown = Countdown(p.id, clock(), ms)) }
@@ -423,11 +472,16 @@ class TalkCall(
         scope.launch { block() }
     }
 
-    /** Confirm on the card, by tap or double pinch: runs the proposal at once ([TalkTools.confirmByTap]). */
-    fun confirm() = post {
+    /**
+     * Confirm on the card, by tap or double pinch: runs proposal [id] at once
+     * ([TalkTools.confirmByTap]). Nothing happens when the card shows another proposal now, or
+     * showed this one for less than [CONFIRM_ARM_MS].
+     */
+    fun confirm(id: String) = post {
         val ui = _ui.value
         val p = ui.card ?: return@post
         val t = tools ?: return@post
+        if (p.id != id || clock() - cardAt < CONFIRM_ARM_MS) return@post
         if (ui.countdown != null || ui.confirming || stopped) return@post
         _ui.update { it.copy(confirming = true) }
         lastActivity = clock()
@@ -527,6 +581,7 @@ class TalkCall(
 
     private fun quiet(): Boolean =
         _ui.value.phase == TalkPhase.LIVE &&
+            !focusLost &&
             audio?.modelSpeaking != true &&
             clock() - lastOperator >= config.quietMs
 
@@ -551,9 +606,13 @@ class TalkCall(
         }
     }
 
-    /** Audio focus lost, such as for a phone call: the call pauses, and ends if it is not back soon. */
+    /**
+     * Audio focus lost, such as for a phone call: the call pauses, and ends if it is not back
+     * soon. Cues wait for focus to come back.
+     */
     fun focus(lost: Boolean) = post {
         if (stopped) return@post
+        focusLost = lost
         audio?.pause(lost)
         focusJob?.cancel()
         focusJob = if (lost) {
@@ -564,6 +623,7 @@ class TalkCall(
         } else {
             null
         }
+        if (!lost) flushCues()
     }
 
     // ---- the end ----
@@ -617,6 +677,12 @@ class TalkCall(
         private const val NOTES_RETRY_MAX_MS = 15_000L
         private const val GOODBYE_GRACE_MS = 500L
         private const val HOST_REPLIED = "[host agent replied]"
+        /** The longest the countdown waits for the model's audio to play out. */
+        private const val DRAIN_WAIT_MS = 4_000L
+        private const val DRAIN_POLL_MS = 50L
+
+        /** A proposal's Confirm takes no tap or pinch until it has shown this long. */
+        const val CONFIRM_ARM_MS = 600L
 
         const val SILENCE_CUE = "[watch] Neither of you has spoken for three minutes. In one short sentence, ask whether " +
             "the operator wants to keep talking. The watch ends the call after two more quiet minutes."
@@ -626,9 +692,16 @@ class TalkCall(
             val why = SendFailure.of(e).reason
             if (e !is RmngHttpException) return TalkFailure("Can't reach RMNG", why, retry = true)
             return when (e.status) {
-                409 -> TalkFailure(if ("turned off" in why) "Talk is off in RMNG Settings" else "Set a Gemini key in RMNG Settings", why, retry = false)
+                // The server's other 409s, such as an archived clone, carry their own line.
+                409 -> when {
+                    "turned off" in why -> TalkFailure("Talk is off in RMNG Settings", why, retry = false)
+                    "gemini api key" in why.lowercase() -> TalkFailure("Set a Gemini key in RMNG Settings", why, retry = false)
+                    else -> TalkFailure("Talk did not start", why, retry = false)
+                }
                 502 -> TalkFailure("Gemini unreachable", why, retry = true)
                 404 -> TalkFailure("Session not found", why, retry = false)
+                // A server older than Talk has no /api/voice routes, and its web app answers a POST with 405.
+                405 -> TalkFailure("Update the RMNG server", why, retry = false)
                 else -> TalkFailure("Talk did not start", why, retry = true)
             }
         }

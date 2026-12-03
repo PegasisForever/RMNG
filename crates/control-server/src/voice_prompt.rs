@@ -53,6 +53,10 @@ const VOCABULARY_MAX: usize = 100;
 /// The AskUserQuestion tool, whose input carries the questions.
 pub(crate) const QUESTION_TOOL: &str = "AskUserQuestion";
 
+/// The tools a main agent sits in while a subagent works. A prompt that opens during one is
+/// the subagent's own, about a call the hook log files under the subagent.
+const SUBAGENT_TOOLS: [&str; 2] = ["Agent", "Task"];
+
 /// The marker on text Talk sends to an agent, when the config wants it.
 pub(crate) const SPOKEN_MARKER: &str = "(spoken on the watch)";
 
@@ -423,8 +427,9 @@ fn asks(s: &AgentSession, brief: Option<&str>, budget: usize, option_max: usize)
         let many = qs.len() > 1;
         if many {
             out.push_str(&format!(
-                "\nThe menu shows {} questions one at a time, in this order. Actions answer \
-                 the first.",
+                "\nThe menu shows {} questions one at a time, in this order. Talk cannot \
+                 answer a menu with several questions, so the operator answers it with the \
+                 number keys on the watch's session screen or at the desk.",
                 qs.len()
             ));
         }
@@ -459,6 +464,14 @@ fn asks(s: &AgentSession, brief: Option<&str>, budget: usize, option_max: usize)
     if question {
         let raw = p.full.as_deref().or(p.input.as_deref()).unwrap_or("");
         out.push_str(&format!("\nWhat the server has of it: {raw}"));
+        return clip(&out, budget);
+    }
+    if hidden_prompt(s) {
+        out.push_str(
+            "\nA subagent asks it. The server cannot see what the subagent wants to run, so \
+             do not guess. The operator can read it at the keyboard, and allowing it takes a \
+             tap on the watch.",
+        );
         return clip(&out, budget);
     }
     out.push_str(&format!("\nTool: {}", p.tool));
@@ -523,7 +536,10 @@ fn parse_questions(input: &Value) -> Vec<Question> {
 /// The command a permission prompt asks to run: the `command` field of the call's whole
 /// input, else the hook's input, which the server already reads as the command.
 pub(crate) fn command_of(s: &AgentSession) -> Option<String> {
-    let p = s.pending.as_ref().filter(|p| p.tool != QUESTION_TOOL)?;
+    let p = s
+        .pending
+        .as_ref()
+        .filter(|p| p.tool != QUESTION_TOOL && !SUBAGENT_TOOLS.contains(&p.tool.as_str()))?;
     let from_full = p
         .full
         .as_deref()
@@ -549,9 +565,26 @@ pub(crate) fn command_of(s: &AgentSession) -> Option<String> {
 /// force push or remote branch delete, a hard reset, a forced clean, a forced branch delete,
 /// `find -delete`, a disk wipe, or SQL that drops or truncates a table. The list stays narrow
 /// on purpose, because a match takes a tap on the watch. A pattern match over shell words, so
-/// a command that hides its intent (a script, `eval`) is not caught.
+/// a command that hides its intent (a script, `eval`) is not caught. Both the command from
+/// `pending.full` and the hook's own input are checked, and a match in either counts.
 pub(crate) fn destructive(s: &AgentSession) -> bool {
-    command_of(s).is_some_and(|c| destructive_command(&c))
+    let hook = s
+        .pending
+        .as_ref()
+        .filter(|p| p.tool != QUESTION_TOOL && !SUBAGENT_TOOLS.contains(&p.tool.as_str()))
+        .and_then(|p| p.input.as_deref())
+        .filter(|i| !i.trim_start().starts_with('{'));
+    command_of(s).is_some_and(|c| destructive_command(&c)) || hook.is_some_and(destructive_command)
+}
+
+/// Whether the session waits on a prompt the server cannot read: its open main-agent call is
+/// an `Agent` or `Task` call, so the prompt on screen is a subagent's. Talk treats it as tap
+/// only, whatever it runs.
+pub(crate) fn hidden_prompt(s: &AgentSession) -> bool {
+    s.status == SessionStatus::Waiting
+        && s.pending
+            .as_ref()
+            .is_some_and(|p| SUBAGENT_TOOLS.contains(&p.tool.as_str()))
 }
 
 pub(crate) fn destructive_command(cmd: &str) -> bool {
@@ -848,13 +881,10 @@ pub(crate) fn host_text(h: &HostChat, count: usize) -> String {
 /// stops waiting are spoken. Other status changes are silent context.
 pub(crate) fn session_note(before: &AgentSession, now: &AgentSession) -> Option<VoiceNote> {
     let was_waiting = before.status == SessionStatus::Waiting;
-    let waiting = now.status == SessionStatus::Waiting;
-    let same_pending = before.pending.as_ref().map(|p| (&p.tool, &p.input))
-        == now.pending.as_ref().map(|p| (&p.tool, &p.input));
-    if before.status == now.status && same_pending {
+    if before.status == now.status && same_pending(before, now) {
         return None;
     }
-    if waiting && (!was_waiting || !same_pending) {
+    if asks_anew(before, now) {
         let what = asks(now, None, ASKS_BUDGET, START_OPTION_MAX);
         let lead = if was_waiting {
             "The question changed. The session now asks this."
@@ -881,6 +911,19 @@ pub(crate) fn session_note(before: &AgentSession, now: &AgentSession) -> Option<
         text: format!("[update] The session is now {}.", status_words(now)),
         speak: false,
     })
+}
+
+/// Whether the two views hold the same open call, by the hook's tool and input.
+fn same_pending(a: &AgentSession, b: &AgentSession) -> bool {
+    a.pending.as_ref().map(|p| (&p.tool, &p.input))
+        == b.pending.as_ref().map(|p| (&p.tool, &p.input))
+}
+
+/// Whether [`session_note`] tells the call what the session asks: it waits now, and it did
+/// not before or it asks about another call.
+pub(crate) fn asks_anew(before: &AgentSession, now: &AgentSession) -> bool {
+    now.status == SessionStatus::Waiting
+        && (before.status != SessionStatus::Waiting || !same_pending(before, now))
 }
 
 /// A silent note for a new main-agent message. Tool records and subagents are left out.
@@ -1023,8 +1066,10 @@ pub(crate) fn tool_declarations(names: &[&str]) -> Vec<Value> {
         .collect()
 }
 
+/// One tool's declaration. A tool that takes no arguments has no `parameters`: the Gemini API
+/// has refused an `OBJECT` schema with empty `properties`.
 fn declaration(name: &str) -> Value {
-    let none = json!({"type": "OBJECT", "properties": {}});
+    let none = Value::Null;
     let proposal = json!({"type": "OBJECT", "properties": {
         "proposal_id": {"type": "STRING", "description": "The id the proposal returned."}
     }, "required": ["proposal_id"]});
@@ -1112,12 +1157,15 @@ fn declaration(name: &str) -> Value {
         ),
         _ => unreachable!("not in KNOWN_TOOLS: {name}"),
     };
-    json!({
+    let mut d = json!({
         "name": name,
         "description": description,
         "behavior": "BLOCKING",
-        "parameters": parameters,
-    })
+    });
+    if !parameters.is_null() {
+        d["parameters"] = parameters;
+    }
+    d
 }
 
 #[cfg(test)]
@@ -1256,6 +1304,30 @@ mod tests {
             ),
             "Nothing. The session is not waiting for the operator."
         );
+    }
+
+    /// A prompt that opens inside the main agent's `Agent` call is a subagent's. Its task
+    /// description is not the command, so the context names none.
+    #[test]
+    fn a_subagents_prompt_says_the_command_cannot_be_seen() {
+        let s = session(
+            SessionStatus::Waiting,
+            Some(SessionPending {
+                tool: "Agent".into(),
+                input: Some("rm the build folder".into()),
+                full: Some(r#"{"description":"rm the build folder","prompt":"Clean up"}"#.into()),
+            }),
+        );
+        assert!(hidden_prompt(&s));
+        assert_eq!(command_of(&s), None);
+        assert!(!destructive(&s));
+        let text = asks(&s, None, ASKS_BUDGET, START_OPTION_MAX);
+        assert!(
+            text.starts_with("Kind: a permission prompt.\nA subagent asks it."),
+            "{text}"
+        );
+        assert!(!text.contains("rm the build folder"), "{text}");
+        assert!(!hidden_prompt(&session(SessionStatus::Waiting, bash("ls"))));
     }
 
     #[test]
@@ -1490,6 +1562,27 @@ mod tests {
         assert!(d.iter().all(|v| v["behavior"] == "BLOCKING"));
         assert_eq!(d[1]["parameters"]["required"], json!(["proposal_id"]));
         assert_eq!(tool_declarations(KNOWN_TOOLS).len(), KNOWN_TOOLS.len());
+        // A tool without arguments declares no `parameters`, never an empty object.
+        for d in tool_declarations(KNOWN_TOOLS) {
+            match d.get("parameters") {
+                Some(p) => assert!(
+                    !p["properties"].as_object().unwrap().is_empty(),
+                    "{}",
+                    d["name"]
+                ),
+                None => assert!(
+                    [
+                        "get_session",
+                        "propose_approve",
+                        "propose_interrupt",
+                        "end_conversation"
+                    ]
+                    .contains(&d["name"].as_str().unwrap()),
+                    "{}",
+                    d["name"]
+                ),
+            }
+        }
         let msg = &tool_declarations(&["propose_message"])[0];
         assert_eq!(
             msg["parameters"]["properties"]["text"]["description"],

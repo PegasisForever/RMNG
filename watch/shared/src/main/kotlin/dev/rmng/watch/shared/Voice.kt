@@ -46,6 +46,8 @@ data class VoiceState(
     val question: String? = null,
     /** Its option labels in menu order. Key "1" picks the first. */
     val options: List<String> = emptyList(),
+    /** How many questions the menu shows, one at a time. Talk answers only a menu with one. */
+    val questionCount: Int = 0,
     val send: SendVia? = null,
     val keys: Boolean = false,
     /** The pending permission prompt runs a clearly destructive command. */

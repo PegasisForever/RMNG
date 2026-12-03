@@ -61,7 +61,7 @@ interface CallAudio {
     /** The playback level, 0 to 1. */
     fun outLevel(): Float
 
-    /** Audio focus lost: the mic sends nothing and playback stops until resumed. */
+    /** Audio focus lost: the mic sends nothing, and playback stops and drops new audio until resumed. */
     fun pause(paused: Boolean)
 
     /** Stops both threads, which release the mic and the speaker on their way out. */
@@ -183,6 +183,8 @@ class AudioEngine(
     private val prebufferFrames = LiveProtocol.OUTPUT_RATE * prebufferMs / 1000
 
     @Volatile private var running = false
+    /** Focus is lost: model audio is dropped as it arrives. */
+    @Volatile private var paused = false
     @Volatile private var mic01 = 0f
     @Volatile private var out01 = 0f
 
@@ -240,6 +242,7 @@ class AudioEngine(
     }
 
     override fun play(pcm: ByteArray) {
+        if (paused) return
         synchronized(lock) {
             if (dropTurn) return
             turnOpen = true
@@ -282,6 +285,7 @@ class AudioEngine(
     }
 
     override fun pause(paused: Boolean) {
+        this.paused = paused
         gate.pause(paused)
         if (paused) drop(keepTurn = true)
     }
@@ -356,7 +360,15 @@ class AudioEngine(
             if (n <= 0 || synchronized(lock) { flushes != mine }) break
             off += n
         }
-        synchronized(lock) { if (flushes == mine) written += off / 2 }
+        synchronized(lock) {
+            if (flushes == mine) {
+                written += off / 2
+            } else {
+                // A flush landed while the write ran, and the write may have put the rest of the
+                // chunk into the flushed track. Only this thread writes, so drop it again.
+                runCatching { out.flush() }
+            }
+        }
     }
 
     private fun checkDrained() {

@@ -151,6 +151,8 @@ class TalkCallTest {
         var mintError: Exception? = null
         var mints = 0
         val actions = mutableListOf<String>()
+        /** Key presses wait for this, as a slow relay would. */
+        var holdKeys: kotlinx.coroutines.CompletableDeferred<Unit>? = null
         val notes = Channel<SseEvent>(Channel.UNLIMITED)
 
         override suspend fun voiceSession(clone: String, sid: String, tools: List<String>): VoiceSession {
@@ -161,6 +163,7 @@ class TalkCallTest {
         override suspend fun voiceRead(clone: String, sid: String, what: VoiceReadKind, count: Int?, includeTools: Boolean) = VoiceRead("text for $what", state)
         override fun voiceEvents(clone: String, sid: String): Flow<SseEvent> = notes.receiveAsFlow()
         override suspend fun sendKeys(clone: String, sid: String, keys: List<String>) {
+            holdKeys?.await()
             actions += "keys $keys"
         }
         override suspend fun sendToSession(clone: String, sid: String, text: String, now: Boolean): SendResult {
@@ -278,6 +281,15 @@ class TalkCallTest {
         assertEquals(listOf(Haptic.HEAVY), r.haptics)
     }
 
+    @Test fun anArchivedCloneDoesNotAskForAGeminiKey() {
+        val f = TalkCall.failureOf(RmngHttpException(409, "clone 'x' is archived; unarchive it first", "/api/voice/session"))
+        assertEquals("Talk did not start", f.title)
+        assertTrue(f.detail!!.contains("archived"))
+        assertFalse(f.retry)
+        val off = TalkCall.failureOf(RmngHttpException(409, "Talk is turned off in Settings", "/api/voice/session"))
+        assertEquals("Talk is off in RMNG Settings", off.title)
+    }
+
     @Test fun aGoogleFailureOffersRetry() = runTest {
         val r = Rig(this, question)
         r.api.mintError = RmngHttpException(502, "Gemini refused the token (403): API key not valid", "/api/voice/session")
@@ -286,6 +298,15 @@ class TalkCallTest {
         assertEquals("Gemini unreachable", r.ui.failure?.title)
         assertTrue(r.ui.failure!!.retry)
         assertEquals("Can't reach RMNG", TalkCall.failureOf(IOException("timeout")).title)
+    }
+
+    @Test fun aServerOlderThanTalkAsksForAnUpdateWithNoRetry() = runTest {
+        val r = Rig(this, question)
+        r.api.mintError = RmngHttpException(405, "", "/api/voice/session")
+        r.call.start()
+        runCurrent()
+        assertEquals("Update the RMNG server", r.ui.failure?.title)
+        assertFalse(r.ui.failure!!.retry)
     }
 
     @Test fun aBusyMicStopsTheCallBeforeItConnects() = runTest {
@@ -484,11 +505,12 @@ class TalkCallTest {
 
     @Test fun aTapOnConfirmRunsAtOnceAndTellsTheModelOnceQuiet() = runTest {
         val r = live()
-        r.tool("propose_answer", "option" to 2, "label" to "SQLite")
+        val p = r.tool("propose_answer", "option" to 2, "label" to "SQLite")
         runCurrent()
         r.link.server(LiveEvent.Audio(ByteArray(480)))
         runCurrent()
-        r.call.confirm()
+        advanceTimeBy(TalkCall.CONFIRM_ARM_MS)
+        r.call.confirm(r.response(p).s("proposal_id")!!)
         runCurrent()
         assertEquals(listOf("keys [2]"), r.api.actions)
         assertEquals(Haptic.CONFIRM, r.haptics.last())
@@ -497,6 +519,88 @@ class TalkCallTest {
         advanceTimeBy(2_000)
         runCurrent()
         assertEquals(listOf("[watch] The operator confirmed on the watch: Answer 2. SQLite. It went through." to true), r.link.texts)
+    }
+
+    @Test fun aConfirmTheServerCancelsStopsItsCountdown() = runTest {
+        val r = live()
+        val id = proposeAndAgree(r)
+        val c = r.tool("confirm_action", "proposal_id" to id)
+        runCurrent()
+        assertNotNull(r.ui.countdown)
+        r.link.server(LiveEvent.ToolCallCancellation(listOf(c)))
+        runCurrent()
+        advanceTimeBy(TalkTools.COUNTDOWN_MS + 1)
+        runCurrent()
+        assertTrue(r.api.actions.isEmpty())
+        assertNull(r.ui.countdown)
+        assertNull(r.ui.card)
+        assertTrue(r.link.responses.none { it.id == c })
+    }
+
+    @Test fun aConfirmCancelledAfterItRanStillTellsTheModel() = runTest {
+        val r = live()
+        val id = proposeAndAgree(r)
+        r.api.holdKeys = kotlinx.coroutines.CompletableDeferred()
+        val c = r.tool("confirm_action", "proposal_id" to id)
+        runCurrent()
+        advanceTimeBy(TalkTools.COUNTDOWN_MS + 1)
+        runCurrent()
+        // The key press is on its way when the server cancels the call.
+        r.link.server(LiveEvent.ToolCallCancellation(listOf(c)))
+        runCurrent()
+        r.api.holdKeys!!.complete(Unit)
+        runCurrent()
+        assertEquals(listOf("keys [1]"), r.api.actions)
+        assertTrue(r.link.responses.none { it.id == c })
+        assertEquals(Haptic.CONFIRM, r.haptics.last())
+        advanceTimeBy(2_000)
+        runCurrent()
+        assertEquals(
+            "[watch] Your confirm_action call was cancelled, but the action had already run: Answer 1. Postgres. It went through." to true,
+            r.link.texts.last(),
+        )
+    }
+
+    @Test fun aServerInterruptionStopsTheCountdown() = runTest {
+        val r = live()
+        val id = proposeAndAgree(r)
+        val c = r.tool("confirm_action", "proposal_id" to id)
+        runCurrent()
+        r.link.server(LiveEvent.Interrupted)
+        runCurrent()
+        assertEquals(TalkTools.UNDONE, r.response(c).s("error"))
+        assertTrue(r.api.actions.isEmpty())
+    }
+
+    @Test fun theCountdownStartsOnceTheModelsAudioPlayedOut() = runTest {
+        val r = live()
+        val id = proposeAndAgree(r)
+        r.audio.modelSpeaking = true
+        r.tool("confirm_action", "proposal_id" to id)
+        runCurrent()
+        assertNull(r.ui.countdown)
+        r.audio.modelSpeaking = false
+        advanceTimeBy(100)
+        runCurrent()
+        assertNotNull(r.ui.countdown)
+    }
+
+    @Test fun confirmRunsOnlyTheCardItWasPressedForOnceItHasShownAMoment() = runTest {
+        val r = live()
+        val a = r.response(r.tool("propose_answer", "option" to 1, "label" to "Postgres").also { runCurrent() }).s("proposal_id")!!
+        advanceTimeBy(TalkCall.CONFIRM_ARM_MS)
+        val b = r.response(r.tool("propose_answer", "option" to 2, "label" to "SQLite").also { runCurrent() }).s("proposal_id")!!
+        // Pressed for the card that was just replaced.
+        r.call.confirm(a)
+        runCurrent()
+        // Pressed for the new card before it showed long enough.
+        r.call.confirm(b)
+        runCurrent()
+        assertTrue(r.api.actions.isEmpty())
+        advanceTimeBy(TalkCall.CONFIRM_ARM_MS)
+        r.call.confirm(b)
+        runCurrent()
+        assertEquals(listOf("keys [2]"), r.api.actions)
     }
 
     @Test fun cancelOnTheCardDropsItAndTellsTheModel() = runTest {
@@ -612,9 +716,10 @@ class TalkCallTest {
 
     @Test fun aJobWithTheHostAgentKeepsTheCallLonger() = runTest {
         val r = live()
-        r.tool("propose_host_task", "text" to "check the API")
+        val p = r.tool("propose_host_task", "text" to "check the API")
         runCurrent()
-        r.call.confirm()
+        advanceTimeBy(TalkCall.CONFIRM_ARM_MS)
+        r.call.confirm(r.response(p).s("proposal_id")!!)
         runCurrent()
         assertEquals(listOf("chat check the API"), r.api.actions)
         advanceTimeBy(400_000)
@@ -643,6 +748,38 @@ class TalkCallTest {
         advanceTimeBy(60_001)
         runCurrent()
         assertEquals(TalkEnd.FOCUS, r.ui.ended)
+    }
+
+    @Test fun focusLostBeforeTheAudioOpenedStillPausesItAndCuesWait() = runTest {
+        val r = Rig(this, question)
+        // The service hears of the phone call while the token is minted.
+        r.call.focus(lost = true)
+        r.call.start()
+        runCurrent()
+        r.link.ready()
+        runCurrent()
+        assertTrue(r.audio.paused)
+        r.api.note("[update] The agent finished.", speak = true)
+        advanceTimeBy(5_000)
+        runCurrent()
+        assertTrue("nothing is spoken over the phone call", r.link.texts.isEmpty())
+        r.call.focus(lost = false)
+        advanceTimeBy(1_000)
+        runCurrent()
+        assertFalse(r.audio.paused)
+        assertEquals(listOf("[update] The agent finished." to true), r.link.texts)
+    }
+
+    @Test fun aLinkThatDropsMidTurnEndsTheModelsTurn() = runTest {
+        val r = live()
+        r.link.server(LiveEvent.Audio(ByteArray(480)))
+        runCurrent()
+        r.link.state.value = LiveClient.State.Reconnecting("reset")
+        runCurrent()
+        assertEquals(1, r.audio.turnEnds)
+        r.link.state.value = LiveClient.State.Connecting(resume = true)
+        runCurrent()
+        assertEquals(2, r.audio.turnEnds)
     }
 
     @Test fun endReleasesEverythingOnce() = runTest {

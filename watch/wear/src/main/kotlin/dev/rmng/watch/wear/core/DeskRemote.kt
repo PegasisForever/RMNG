@@ -69,7 +69,7 @@ class RemoteDial(private val stepPx: Float, private val gapMs: Long) {
  *   a switch, and only while none is in flight. So a quick turn through the list sends nothing,
  *   and the latest clone the crown rested on wins.
  * - [done] ends the switch in flight. When the remote has moved on meanwhile, [due] then hands
- *   out its clone.
+ *   out its clone, also when that clone was on the desk before the switch landed.
  *
  * A failed switch for the clone the remote shows sets [failure]. It does not retry on its own:
  * turning away and back aims again.
@@ -97,6 +97,9 @@ class DeskSwitch(desk: String?, target: String?) {
 
     private var rested = false
 
+    /** [target] came from [aim], not [show]: the operator turned to it. */
+    private var aimed = false
+
     /** What [done] means for the screen. */
     enum class Outcome {
         /** The desk shows the clone the remote shows: play the confirm. */
@@ -114,6 +117,7 @@ class DeskSwitch(desk: String?, target: String?) {
         target = id
         failure = null
         rested = false
+        aimed = false
         pending = false
     }
 
@@ -122,6 +126,7 @@ class DeskSwitch(desk: String?, target: String?) {
         target = id
         failure = null
         rested = false
+        aimed = true
         pending = id != desk && id != inFlight
     }
 
@@ -141,6 +146,9 @@ class DeskSwitch(desk: String?, target: String?) {
     fun done(id: String, error: String?): Outcome {
         if (inFlight == id) inFlight = null
         if (error == null) desk = id
+        // A switch that landed for a clone the crown left moved the desk away from the aimed one,
+        // which may have been on the desk when the crown turned back to it.
+        if (error == null && id != target && aimed) pending = target != desk && target != inFlight
         return when {
             id != target -> Outcome.STALE
             error == null -> Outcome.SHOWN

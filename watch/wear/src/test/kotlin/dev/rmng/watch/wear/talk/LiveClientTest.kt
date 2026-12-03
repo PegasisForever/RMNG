@@ -296,6 +296,37 @@ class LiveClientTest {
     }
 
     @Test
+    fun aServerThatClosesRightAfterTheSetupStillEndsTheCall() = runTest {
+        val h = Harness(this)
+        h.start(voice("auth_tokens/t1"))
+        repeat(4) {
+            h.ready()
+            h.connector.last.drop()
+            advanceTimeBy(2_100)
+            runCurrent()
+        }
+        assertEquals(LiveClient.State.Closed("Connection lost: connection reset"), h.client.state.value)
+        assertEquals("one fresh token per reconnect, and no more", 3, h.minted)
+    }
+
+    @Test
+    fun aConnectionThatStaysUpStartsTheReconnectCountOver() = runTest {
+        val h = Harness(this)
+        h.start(voice("auth_tokens/t1"))
+        repeat(4) {
+            h.ready()
+            advanceTimeBy(30_001)
+            runCurrent()
+            h.connector.last.drop()
+            advanceTimeBy(2_100)
+            runCurrent()
+        }
+        h.ready()
+        assertEquals(LiveClient.State.Ready(resumed = false), h.client.state.value)
+        h.client.close()
+    }
+
+    @Test
     fun aSetupThatNeverCompletesCountsAsAFailure() = runTest {
         val h = Harness(this)
         h.start(voice("auth_tokens/t1"))

@@ -111,6 +111,9 @@ pub(crate) struct Found {
     /// Claude Code's messaging socket, as a path inside the clone.
     pub(crate) socket: Option<String>,
     pub(crate) pane: Option<Pane>,
+    /// The tool use id of the open main-agent call, the one `view.pending` or `view.tool`
+    /// describes, when the hook gave one.
+    pub(crate) call: Option<String>,
 }
 
 /// A tmux pane inside the clone.
@@ -204,6 +207,7 @@ pub(crate) fn read_found(root: &Path) -> Vec<Found> {
                 transcript,
                 socket,
                 pane,
+                call: facts.main_call_id(&s.session_id).map(str::to_string),
             }
         })
         .collect();
@@ -1131,7 +1135,17 @@ impl Book {
         &self,
         f: impl FnOnce() -> T + Send + 'static,
     ) -> Option<T> {
-        match tokio::time::timeout(self.read_timeout(), self.spawn_read(f)).await {
+        self.backfill_within(self.read_timeout(), f).await
+    }
+
+    /// [`Self::backfill_of`] with `limit` in place of [`READ_TIMEOUT`], when that is shorter.
+    async fn backfill_within<T: Send + 'static>(
+        &self,
+        limit: Duration,
+        f: impl FnOnce() -> T + Send + 'static,
+    ) -> Option<T> {
+        let limit = limit.min(self.read_timeout());
+        match tokio::time::timeout(limit, self.spawn_read(f)).await {
             Ok(Ok(v)) => Some(v),
             _ => None,
         }
@@ -2149,10 +2163,15 @@ pub(crate) async fn detail_of(
     };
     if let (Some(pending), Some(path)) = (found.view.pending.as_mut(), found.transcript.clone()) {
         let tool = pending.tool.clone();
-        // A read that fails or hangs leaves `full` unset: the hook's short input still stands.
+        let call = found.call.clone();
+        let headline = pending.input.clone();
+        // A read that fails or runs past PENDING_READ_TIMEOUT leaves `full` unset: the hook's
+        // short input still stands.
         pending.full = app
             .sessions
-            .backfill_of(move || pending_full(&path, &tool))
+            .backfill_within(PENDING_READ_TIMEOUT, move || {
+                pending_full(&path, &tool, call.as_deref(), headline.as_deref())
+            })
             .await
             .flatten();
     }
@@ -2162,13 +2181,22 @@ pub(crate) async fn detail_of(
     })
 }
 
+/// How long [`detail_of`] waits for [`pending_full`]. It is optional, so it gets less than
+/// [`READ_TIMEOUT`]: a slow read adds at most 2 s to the session detail and to Talk's start.
+const PENDING_READ_TIMEOUT: Duration = Duration::from_secs(2);
 /// How much of a main transcript's end [`pending_full`] reads for the open call.
 const PENDING_WINDOW: u64 = 512 * 1024;
 /// The longest `pending.full`, in bytes.
 pub(crate) const PENDING_FULL_MAX: usize = 16 * 1024;
 
-/// The whole input of the newest `tool` call in the last [`PENDING_WINDOW`] of a transcript.
-fn pending_full(path: &Path, tool: &str) -> Option<String> {
+/// The whole input of the open `tool` call in the last [`PENDING_WINDOW`] of a transcript, as
+/// [`open_call_input`] finds it.
+fn pending_full(
+    path: &Path,
+    tool: &str,
+    call: Option<&str>,
+    headline: Option<&str>,
+) -> Option<String> {
     use std::io::{Read, Seek, SeekFrom};
     let mut f = std::fs::File::open(path).ok()?;
     let len = f.metadata().ok()?.len();
@@ -2176,27 +2204,54 @@ fn pending_full(path: &Path, tool: &str) -> Option<String> {
     f.seek(SeekFrom::Start(start)).ok()?;
     let mut bytes = Vec::new();
     f.take(PENDING_WINDOW).read_to_end(&mut bytes).ok()?;
-    newest_call_input(&String::from_utf8_lossy(&bytes), tool)
+    open_call_input(&String::from_utf8_lossy(&bytes), tool, call, headline)
 }
 
-/// The input JSON of the newest Claude Code `tool_use` block named `tool` in `text`, a run of
-/// transcript lines, cut to [`PENDING_FULL_MAX`] bytes with `…`. The first line may be the tail
-/// of a longer one, which does not parse and is skipped.
-pub(crate) fn newest_call_input(text: &str, tool: &str) -> Option<String> {
+/// The input JSON of the open Claude Code call named `tool` in `text`, a run of transcript
+/// lines, cut to [`PENDING_FULL_MAX`] bytes with `…`. The open call is the `tool_use` block
+/// whose id is `call`, the hook's tool use id. Without an id it is the newest block whose
+/// headline starts with `headline`, the hook's own reading of the call, and without either
+/// there is none. One assistant message can hold several calls of one tool, and only the
+/// first runs while a later one is already written, so the newest block alone can be the
+/// wrong call. The first line may be the tail of a longer one, which does not parse and is
+/// skipped.
+pub(crate) fn open_call_input(
+    text: &str,
+    tool: &str,
+    call: Option<&str>,
+    headline: Option<&str>,
+) -> Option<String> {
     let needle = format!("\"name\":\"{tool}\"");
+    let headline = headline
+        .map(|h| h.trim().trim_end_matches('…').trim_end())
+        .filter(|h| !h.is_empty());
+    if call.is_none() && headline.is_none() {
+        return None;
+    }
     text.lines().rev().find_map(|line| {
         if !line.contains("\"tool_use\"") || !line.replace(": ", ":").contains(&needle) {
             return None;
         }
+        if call.is_some_and(|id| !line.contains(id)) {
+            return None;
+        }
         let v: Value = serde_json::from_str(line).ok()?;
         let blocks = v.pointer("/message/content")?.as_array()?;
-        let input = blocks
+        blocks
             .iter()
             .rev()
-            .find(|b| b["type"] == "tool_use" && b["name"] == tool)?
-            .get("input")?
-            .to_string();
-        Some(clip_bytes(&input, PENDING_FULL_MAX))
+            .filter(|b| b["type"] == "tool_use" && b["name"] == tool)
+            .find_map(|b| {
+                let input = b.get("input")?.to_string();
+                let open = match (call, headline) {
+                    (Some(id), _) => b["id"] == id,
+                    (None, Some(h)) => {
+                        ledger::tool_headline(&input).is_some_and(|got| got.trim().starts_with(h))
+                    }
+                    (None, None) => false,
+                };
+                open.then(|| clip_bytes(&input, PENDING_FULL_MAX))
+            })
     })
 }
 
@@ -2670,6 +2725,7 @@ mod tests {
             transcript: None,
             socket: None,
             pane: None,
+            call: None,
         }
     }
 
@@ -3105,6 +3161,121 @@ mod tests {
                 waiting: 0,
                 idle: 1
             })
+        );
+    }
+
+    /// Two Bash calls in one message, written as Claude Code writes them, one line each. The
+    /// first asks while the second is already in the transcript, and `pending.full` is the
+    /// first, by the hook's tool use id.
+    #[tokio::test]
+    async fn detail_reads_the_full_input_of_the_call_that_asks() {
+        let root = FakeRoot::new();
+        let mut r = record(510, "sess-w");
+        r["status"] = json!("waiting");
+        r["waitingFor"] = json!("permission prompt");
+        root.registry(510, r);
+        root.process(510, &[], &["claude"]);
+        let call = |id: &str, cmd: &str| json!({"type": "assistant", "timestamp": "2026-11-29T06:00:00Z", "message": {"content": [{"type": "tool_use", "id": id, "name": "Bash", "input": {"command": cmd}}]}});
+        root.transcript(
+            "-work",
+            "sess-w",
+            &[
+                call("toolu_a", "rm -rf dist"),
+                call("toolu_b", "npm run build"),
+            ],
+        );
+        let hook = json!({"hook_event_name": "PreToolUse", "session_id": "sess-w", "cwd": "/work",
+            "ts": 100.0, "tool_name": "Bash", "tool_use_id": "toolu_a",
+            "tool_input": "{\"command\": \"rm -rf dist\"}"});
+        let log = root.dir.join("home/rmng/.rmng");
+        std::fs::create_dir_all(&log).unwrap();
+        std::fs::write(log.join("agent-events.jsonl"), format!("{hook}\n")).unwrap();
+        let app = app_with(vec![host("c", false)]);
+        app.sessions.pin_root("c", &root.dir);
+        let d = detail_of(&app, "c", "sess-w", 0, false).await.unwrap();
+        let p = d.session.pending.expect("pending");
+        assert_eq!(p.input.as_deref(), Some("rm -rf dist"));
+        assert_eq!(p.full.as_deref(), Some(r#"{"command":"rm -rf dist"}"#));
+    }
+
+    /// A slow read of the open call's whole input gives up after [`PENDING_READ_TIMEOUT`], well
+    /// before [`READ_TIMEOUT`], and leaves `pending.full` unset.
+    #[tokio::test]
+    async fn a_slow_full_input_read_gives_up_early() {
+        let root = FakeRoot::new();
+        let mut r = record(511, "sess-w");
+        r["status"] = json!("waiting");
+        r["waitingFor"] = json!("permission prompt");
+        root.registry(511, r);
+        root.process(511, &[], &["claude"]);
+        root.transcript(
+            "-work",
+            "sess-w",
+            &[json!({"type": "assistant", "timestamp": "2026-11-29T06:00:00Z", "message": {"content": [
+                {"type": "tool_use", "id": "toolu_a", "name": "Bash", "input": {"command": "rm -rf dist"}}]}})],
+        );
+        let hook = json!({"hook_event_name": "PreToolUse", "session_id": "sess-w", "cwd": "/work",
+            "ts": 100.0, "tool_name": "Bash", "tool_use_id": "toolu_a",
+            "tool_input": "{\"command\": \"rm -rf dist\"}"});
+        let log = root.dir.join("home/rmng/.rmng");
+        std::fs::create_dir_all(&log).unwrap();
+        std::fs::write(log.join("agent-events.jsonl"), format!("{hook}\n")).unwrap();
+        let app = app_with(vec![host("c", false)]);
+        app.sessions.pin_root("c", &root.dir);
+        // Every backfill takes past PENDING_READ_TIMEOUT and well within READ_TIMEOUT.
+        app.sessions.knobs().stall =
+            Some(
+                Arc::new(|| std::thread::sleep(PENDING_READ_TIMEOUT + Duration::from_millis(300)))
+                    as Arc<dyn Fn() + Send + Sync>,
+            );
+        let d = detail_of(&app, "c", "sess-w", 0, false).await.unwrap();
+        let p = d.session.pending.expect("pending");
+        assert_eq!(p.input.as_deref(), Some("rm -rf dist"));
+        assert_eq!(p.full, None);
+    }
+
+    /// A question that arrives during a Talk call: the tail's view has only the hook's cut
+    /// input, and the spoken note gets every option from `pending.full`.
+    #[tokio::test]
+    async fn a_mid_call_question_note_reads_the_whole_question() {
+        let root = FakeRoot::new();
+        let mut r = record(520, "sess-q");
+        r["status"] = json!("waiting");
+        r["waitingFor"] = json!("input needed");
+        root.registry(520, r);
+        root.process(520, &[], &["claude"]);
+        let input = json!({"questions": [{"question": "Which database?", "header": "DB",
+            "multiSelect": false, "options": [
+                {"label": "Postgres", "description": "x".repeat(300)},
+                {"label": "SQLite", "description": "One file"}]}]});
+        root.transcript(
+            "-work",
+            "sess-q",
+            &[json!({"type": "assistant", "timestamp": "2026-11-29T06:00:00Z", "message": {"content": [
+                {"type": "tool_use", "id": "toolu_q", "name": "AskUserQuestion", "input": input}]}})],
+        );
+        let cut: String = input.to_string().chars().take(400).collect();
+        let hook = json!({"hook_event_name": "PreToolUse", "session_id": "sess-q", "cwd": "/work",
+            "ts": 100.0, "tool_name": "AskUserQuestion", "tool_use_id": "toolu_q",
+            "tool_input": cut});
+        let log = root.dir.join("home/rmng/.rmng");
+        std::fs::create_dir_all(&log).unwrap();
+        std::fs::write(log.join("agent-events.jsonl"), format!("{hook}\n")).unwrap();
+        let app = app_with(vec![host("c", false)]);
+        app.sessions.pin_root("c", &root.dir);
+        let (_, found) = session_of(&app, "c", "sess-q").await.unwrap();
+        let mut now = found.view;
+        assert_eq!(now.pending.as_ref().unwrap().full, None);
+        let mut before = now.clone();
+        before.status = SessionStatus::Busy;
+        before.pending = None;
+        assert!(crate::voice_prompt::asks_anew(&before, &now));
+        crate::voice::with_full(&app, "c", &mut now).await;
+        let note = crate::voice_prompt::session_note(&before, &now).unwrap();
+        assert!(
+            note.text.contains("Option 2, SQLite: One file"),
+            "{}",
+            note.text
         );
     }
 
@@ -3620,14 +3791,14 @@ mod tests {
         );
     }
 
-    /// `pending.full` is the newest call of the pending tool, whole: every question and every
+    /// `pending.full` is the open call of the pending tool, whole: every question and every
     /// option description, which the hook's 400 characters cut off.
     #[test]
-    fn the_full_pending_input_is_the_newest_call_of_its_tool() {
-        let ask = |q: &str| {
+    fn the_full_pending_input_is_the_open_call_of_its_tool() {
+        let ask = |id: &str, q: &str| {
             json!({"type": "assistant", "message": {"content": [
                 {"type": "text", "text": "One question first."},
-                {"type": "tool_use", "id": "t", "name": "AskUserQuestion", "input": {"questions": [
+                {"type": "tool_use", "id": id, "name": "AskUserQuestion", "input": {"questions": [
                     {"question": q, "header": "DB", "multiSelect": false, "options": [
                         {"label": "Postgres", "description": "x".repeat(300)},
                         {"label": "SQLite", "description": "Single file"}]},
@@ -3637,14 +3808,14 @@ mod tests {
         let other = json!({"type": "assistant", "message": {"content": [
             {"type": "tool_use", "id": "b", "name": "Bash", "input": {"command": "ls"}}]}})
         .to_string();
-        // The window's first line is cut and does not parse. The newest question wins.
+        // The window's first line is cut and does not parse.
         let text = format!(
             "e\":1}}\n{}\n{}\n{}\n",
-            ask("Old?"),
-            ask("Which database?"),
+            ask("t1", "Old?"),
+            ask("t2", "Which database?"),
             other
         );
-        let got = newest_call_input(&text, "AskUserQuestion").unwrap();
+        let got = open_call_input(&text, "AskUserQuestion", Some("t2"), None).unwrap();
         let v: Value = serde_json::from_str(&got).unwrap();
         assert_eq!(v["questions"][0]["question"], "Which database?");
         assert_eq!(v["questions"][1]["options"][1]["label"], "No");
@@ -3655,18 +3826,56 @@ mod tests {
                 .len(),
             300
         );
+        let old = open_call_input(&text, "AskUserQuestion", Some("t1"), None).unwrap();
+        assert!(old.contains("Old?"));
         assert_eq!(
-            newest_call_input(&text, "Bash").as_deref(),
+            open_call_input(&text, "Bash", Some("b"), None).as_deref(),
             Some(r#"{"command":"ls"}"#)
         );
-        assert_eq!(newest_call_input(&text, "Write"), None);
+        assert_eq!(open_call_input(&text, "Write", Some("b"), None), None);
+        // A question has no headline, so without the id nothing says which call is open.
+        assert_eq!(
+            open_call_input(&text, "AskUserQuestion", None, Some("{\"questions\": [")),
+            None
+        );
 
         let huge = json!({"type": "assistant", "message": {"content": [
             {"type": "tool_use", "id": "w", "name": "Write", "input": {"content": "é".repeat(20_000)}}]}})
         .to_string();
-        let got = newest_call_input(&huge, "Write").unwrap();
+        let got = open_call_input(&huge, "Write", Some("w"), None).unwrap();
         assert!(got.len() <= PENDING_FULL_MAX);
         assert!(got.ends_with('…'));
+    }
+
+    /// One message with two Bash calls: the first runs and asks while the second is already
+    /// in the transcript. `pending.full` is the first, never the newest.
+    #[test]
+    fn the_full_pending_input_is_never_a_later_call_of_the_same_tool() {
+        let text = json!({"type": "assistant", "message": {"content": [
+            {"type": "tool_use", "id": "toolu_a", "name": "Bash", "input": {"command": "rm -rf dist"}},
+            {"type": "tool_use", "id": "toolu_b", "name": "Bash", "input": {"command": "npm run build"}}]}})
+        .to_string();
+        let rm = Some(r#"{"command":"rm -rf dist"}"#);
+        assert_eq!(
+            open_call_input(&text, "Bash", Some("toolu_a"), None).as_deref(),
+            rm
+        );
+        // Without the id, the hook's headline picks the call, cut short or not.
+        assert_eq!(
+            open_call_input(&text, "Bash", None, Some("rm -rf dist")).as_deref(),
+            rm
+        );
+        assert_eq!(
+            open_call_input(&text, "Bash", None, Some("rm -rf d…")).as_deref(),
+            rm
+        );
+        // A call the window does not hold, or no way to tell, leaves `full` unset.
+        assert_eq!(open_call_input(&text, "Bash", Some("toolu_z"), None), None);
+        assert_eq!(
+            open_call_input(&text, "Bash", None, Some("git status")),
+            None
+        );
+        assert_eq!(open_call_input(&text, "Bash", None, None), None);
     }
 
     // -----------------------------------------------------------------------------------

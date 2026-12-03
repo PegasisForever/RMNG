@@ -39,10 +39,13 @@ fun interface ConfirmUi {
  * 3. The operator's transcribed words since the model stopped talking agree ([Affirmation]).
  * 4. The screen is awake, not off or ambient.
  * 5. A fresh read of the session still has the state the proposal was made in.
- * 6. A 2-second countdown with Undo runs out, with no other speech from the operator.
+ * 6. A 2-second countdown with Undo runs out. Every word heard after the agreement, also while
+ *    step 5 read the session, must itself agree, and so must all of it with the proposed option.
+ *    The proposal must still be current, and the server must not have cancelled the call.
  *
- * Then it makes the one RMNG call. A timeout is reported as unsure, as [SendFailure] does,
- * and nothing is retried. A tap on the card ([confirmByTap]) skips 2, 3 and 6.
+ * Then it claims the proposal ([Proposals.take]) and makes the one RMNG call. A timeout is
+ * reported as unsure, as [SendFailure] does, and nothing is retried. A tap on the card
+ * ([confirmByTap]) skips 2, 3 and 6. A spoken confirmation is refused while a tap runs.
  */
 class TalkTools(
     private val api: RmngApi,
@@ -54,21 +57,28 @@ class TalkTools(
     private val screenAwake: () -> Boolean,
     private val ui: ConfirmUi,
     private val onEnd: () -> Unit,
+    /** True once the server cancelled tool call [callId] (`toolCallCancellation`). */
+    private val cancelled: (callId: String) -> Boolean = { false },
 ) {
+    /** A tap's confirmation runs. */
+    @Volatile private var tapping = false
+
     /** One tool call's answer. Never throws, except to cancel. */
     suspend fun handle(c: FunctionCall): FunctionResponse = FunctionResponse(c.id, c.name, answer(c))
 
     private suspend fun answer(c: FunctionCall): JsonObject = try {
         when (c.name) {
-            "get_session" -> read(VoiceReadKind.SESSION)
-            "get_transcript" -> read(VoiceReadKind.TRANSCRIPT, (c.int("count") ?: 10).coerceIn(1, 40), c.bool("include_tools") ?: false)
-            "get_host_chat" -> read(VoiceReadKind.HOST_CHAT, (c.int("count") ?: 3).coerceIn(1, 10))
+            "get_session", "get_transcript", "get_host_chat" -> {
+                // The conversation moved on: a yes said before this answered something else.
+                proposals.restartWindow()
+                readTool(c)
+            }
             "propose_answer" -> propose(c, ProposalKind.ANSWER)
             "propose_approve" -> propose(c, ProposalKind.APPROVE)
             "propose_message" -> propose(c, ProposalKind.MESSAGE)
             "propose_interrupt" -> propose(c, ProposalKind.INTERRUPT)
             "propose_host_task" -> propose(c, ProposalKind.HOST_TASK)
-            "confirm_action" -> confirm(c.str("proposal_id").orEmpty())
+            "confirm_action" -> confirm(c.id, c.str("proposal_id").orEmpty())
             "cancel_action" -> if (proposals.cancel(c.str("proposal_id").orEmpty())) ok() else refuse(NO_PROPOSAL)
             "end_conversation" -> {
                 onEnd()
@@ -80,6 +90,12 @@ class TalkTools(
         throw e
     } catch (e: Exception) {
         refuse(SendFailure.of(e).reason)
+    }
+
+    private suspend fun readTool(c: FunctionCall): JsonObject = when (c.name) {
+        "get_transcript" -> read(VoiceReadKind.TRANSCRIPT, (c.int("count") ?: 10).coerceIn(1, 40), c.bool("include_tools") ?: false)
+        "get_host_chat" -> read(VoiceReadKind.HOST_CHAT, (c.int("count") ?: 3).coerceIn(1, 10))
+        else -> read(VoiceReadKind.SESSION)
     }
 
     private suspend fun read(kind: VoiceReadKind, count: Int? = null, includeTools: Boolean = false): JsonObject {
@@ -122,6 +138,9 @@ class TalkTools(
                 st.agent != Agent.CLAUDE -> "picking a menu option works on Claude Code sessions only"
                 !st.asksQuestion -> "the session is not showing a question menu now"
                 !st.keys -> "this session has no terminal pane, so its menu cannot be answered from here"
+                st.questionCount > 1 ->
+                    "the menu has ${st.questionCount} questions, and Talk answers only a menu with one. The operator answers it " +
+                        "with the number keys on the watch's session screen or at the desk"
                 option == null || option < 1 || option > st.options.size ->
                     "there is no option ${option ?: "given"}. The options are: " + st.options.mapIndexed { i, o -> "${i + 1}. $o" }.joinToString(", ")
                 label != null && !sameLabel(label, st.options[option - 1]) -> "option $option is ${st.options[option - 1]}, not $label"
@@ -169,18 +188,23 @@ class TalkTools(
 
     // ---- confirmation ----
 
-    private suspend fun confirm(id: String): JsonObject {
+    private suspend fun confirm(callId: String, id: String): JsonObject {
         val p = proposals.live(id) ?: return refuse(NO_PROPOSAL)
         if (p.tapOnly) return refuse(TAP_TO_APPROVE)
+        if (tapping) return refuse(TAPPING)
         if (proposals.agreement(id) != Affirmation.Verdict.YES) return refuse(NO_SPOKEN_YES)
+        // The yes as judged. Every later word is checked against it.
+        val agreed = proposals.heardSinceProposal()
+        if (Affirmation.verdict(agreed, p.option) != Affirmation.Verdict.YES) return refuse(NO_SPOKEN_YES)
         if (!screenAwake()) return refuse(RAISE_THE_WATCH)
         stale(p)?.let { return it }
-        if (!countdown(p)) {
-            proposals.clear()
-            return refuse(UNDONE)
+        if (tapping) return refuse(TAPPING)
+        if (objected(p, agreed) || !countdown(p, agreed) || objected(p, agreed) || cancelled(callId)) {
+            // Gone already: replaced, cancelled, or run by a tap, which tells the model itself.
+            return refuse(if (proposals.cancel(id)) UNDONE else NO_PROPOSAL)
         }
-        proposals.live(id) ?: return refuse(NO_PROPOSAL)
-        return run(p)
+        val taken = proposals.take(id) ?: return refuse(NO_PROPOSAL)
+        return run(taken)
     }
 
     /**
@@ -189,25 +213,31 @@ class TalkTools(
      * with [tapNote].
      */
     suspend fun confirmByTap(id: String): JsonObject = try {
+        tapping = true
         val p = proposals.live(id)
         when {
             p == null -> refuse(NO_PROPOSAL)
-            else -> stale(p) ?: run(p)
+            else -> stale(p) ?: proposals.take(id)?.let { run(it) } ?: refuse(NO_PROPOSAL)
         }
     } catch (e: CancellationException) {
         throw e
     } catch (e: Exception) {
         refuse(SendFailure.of(e).reason)
+    } finally {
+        tapping = false
     }
 
     /** The `[watch]` turn that tells the model what a tap ran. */
-    fun tapNote(card: String, result: JsonObject): String {
-        val outcome = when {
-            result["ok"] != null -> "It went through."
-            result["unsure"] != null -> "It may have gone through. Do not send it again."
-            else -> "It did not run: ${(result["error"] as? JsonPrimitive)?.contentOrNull}"
-        }
-        return "[watch] The operator confirmed on the watch: $card. $outcome"
+    fun tapNote(card: String, result: JsonObject): String = "[watch] The operator confirmed on the watch: $card. ${outcome(result)}"
+
+    /** The `[watch]` turn that tells the model a confirmation the server cancelled had already run. */
+    fun ranNote(card: String, result: JsonObject): String =
+        "[watch] Your confirm_action call was cancelled, but the action had already run: $card. ${outcome(result)}"
+
+    private fun outcome(result: JsonObject): String = when {
+        result["ok"] != null -> "It went through."
+        result["unsure"] != null -> "It may have gone through. Do not send it again."
+        else -> "It did not run: ${(result["error"] as? JsonPrimitive)?.contentOrNull}"
     }
 
     /** The "question changed" answer when the session moved since [p] was made, else null. */
@@ -220,23 +250,18 @@ class TalkTools(
             ProposalKind.INTERRUPT, ProposalKind.HOST_TASK -> false
         }
         if (!changed) return null
-        proposals.clear()
+        proposals.cancel(p.id)
         return buildJsonObject {
             put("error", QUESTION_CHANGED)
             put("now", fresh.text)
         }
     }
 
-    /** The countdown, cut short by Undo or by the operator saying anything but agreement. */
-    private suspend fun countdown(p: Proposal): Boolean = coroutineScope {
-        val before = proposals.heardSinceProposal()
+    /** The countdown, cut short by Undo, by the proposal going, or by [objected]. */
+    private suspend fun countdown(p: Proposal, agreed: String): Boolean = coroutineScope {
         val ring = async { ui.countdown(p, COUNTDOWN_MS) }
         val speech = async {
-            proposals.changes.first {
-                val now = proposals.heardSinceProposal()
-                // A late piece of the yes itself arrives here too: only other words cancel.
-                now.length > before.length && Affirmation.verdict(now.substring(before.length)) != Affirmation.Verdict.YES
-            }
+            proposals.changes.first { objected(p, agreed) }
             false
         }
         val done = select {
@@ -248,9 +273,22 @@ class TalkTools(
         done
     }
 
-    /** The one RMNG call. The proposal ends whatever happens: nothing is retried. */
+    /**
+     * True when [p] is no longer current, or the operator said more than [agreed] and it is not
+     * agreement: the new words alone, or all of them with the proposed option. A late piece of
+     * the yes itself ("yeah", "do it") passes. Anything else, or naming another option, stops it.
+     */
+    private fun objected(p: Proposal, agreed: String): Boolean {
+        if (proposals.live(p.id) == null) return true
+        val now = proposals.heardSinceProposal()
+        if (!now.startsWith(agreed)) return true
+        if (now.length == agreed.length) return false
+        return Affirmation.verdict(now.substring(agreed.length)) != Affirmation.Verdict.YES ||
+            Affirmation.verdict(now, p.option) != Affirmation.Verdict.YES
+    }
+
+    /** The one RMNG call, for a proposal [Proposals.take] claimed: nothing is retried. */
     private suspend fun run(p: Proposal): JsonObject {
-        proposals.clear()
         return try {
             when (p.kind) {
                 ProposalKind.ANSWER -> api.sendKeys(clone, sid, listOf(p.option.toString()))
@@ -307,5 +345,6 @@ class TalkTools(
         const val QUESTION_CHANGED = "question changed"
         const val NO_PROPOSAL = "no such proposal: it was replaced, cancelled, or is over a minute old"
         const val UNDONE = "the operator stopped it on the watch, so nothing was sent"
+        const val TAPPING = "the operator is confirming it with a tap on the watch. The watch tells you how it went"
     }
 }

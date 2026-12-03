@@ -31,6 +31,7 @@ import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.put
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -42,9 +43,15 @@ class TalkToolsTest {
         val reads = mutableListOf<String>()
         var actionError: Exception? = null
         var readError: Exception? = null
+        /** The next read waits for this, as a slow relay would. */
+        var holdNextRead: CompletableDeferred<Unit>? = null
 
         override suspend fun voiceRead(clone: String, sid: String, what: VoiceReadKind, count: Int?, includeTools: Boolean): VoiceRead {
             reads += "$clone $sid $what $count $includeTools"
+            holdNextRead?.let {
+                holdNextRead = null
+                it.await()
+            }
             readError?.let { throw it }
             return VoiceRead("text for $what", state)
         }
@@ -224,12 +231,99 @@ class TalkToolsTest {
         val r2 = async { c.tool("confirm_action", "proposal_id" to id2) }
         runCurrent()
         // A late piece of the yes does not stop it, other words do.
-        c.proposals.onInputTranscript("please")
+        c.proposals.onInputTranscript("do it")
         runCurrent()
+        assertFalse(r2.isCompleted)
         c.proposals.onInputTranscript("no wait")
         runCurrent()
         assertEquals(TalkTools.UNDONE, r2.await().s("error"))
         assertTrue(c.api.actions.isEmpty())
+    }
+
+    @Test
+    fun wordsHeardWhileTheSessionIsReadAreCheckedToo() = runTest {
+        val c = Call(this, question)
+        val id = c.tool("propose_answer", "option" to 1, "label" to "Postgres").s("proposal_id")!!
+        c.operatorSays("Yes,")
+        val gate = CompletableDeferred<Unit>()
+        c.api.holdNextRead = gate
+        val r = async { c.tool("confirm_action", "proposal_id" to id) }
+        runCurrent()
+        // The staleness read is still out when the rest of the sentence arrives.
+        c.proposals.onInputTranscript("but wait")
+        gate.complete(Unit)
+        runCurrent()
+        advanceTimeBy(TalkTools.COUNTDOWN_MS + 1)
+        assertEquals(TalkTools.UNDONE, r.await().s("error"))
+        assertTrue(c.api.actions.isEmpty())
+    }
+
+    @Test
+    fun namingAnotherOptionDuringTheCountdownStopsIt() = runTest {
+        val c = Call(this, question)
+        val id = c.tool("propose_answer", "option" to 2, "label" to "SQLite").s("proposal_id")!!
+        c.operatorSays("yes")
+        val r = async { c.tool("confirm_action", "proposal_id" to id) }
+        runCurrent()
+        c.proposals.onInputTranscript("go with one")
+        runCurrent()
+        advanceTimeBy(TalkTools.COUNTDOWN_MS + 1)
+        assertEquals(TalkTools.UNDONE, r.await().s("error"))
+        assertTrue(c.api.actions.isEmpty())
+    }
+
+    @Test
+    fun aTapAndASpokenYesTogetherRunItOnce() = runTest {
+        val c = Call(this, busy)
+        val id = c.tool("propose_host_task", "text" to "check the API").s("proposal_id")!!
+        c.operatorSays("yes")
+        val voice = async { c.tool("confirm_action", "proposal_id" to id) }
+        runCurrent()
+        // The tap's read hangs while the spoken countdown runs out.
+        val gate = CompletableDeferred<Unit>()
+        c.api.holdNextRead = gate
+        val tap = async { c.tools.confirmByTap(id) }
+        runCurrent()
+        advanceTimeBy(TalkTools.COUNTDOWN_MS + 1)
+        assertEquals("true", voice.await().s("ok"))
+        gate.complete(Unit)
+        assertEquals(TalkTools.NO_PROPOSAL, tap.await().s("error"))
+        assertEquals(1, c.api.actions.size)
+    }
+
+    @Test
+    fun aSpokenYesWaitsForATapThatRuns() = runTest {
+        val c = Call(this, busy)
+        val id = c.tool("propose_interrupt").s("proposal_id")!!
+        c.operatorSays("yes")
+        val gate = CompletableDeferred<Unit>()
+        c.api.holdNextRead = gate
+        val tap = async { c.tools.confirmByTap(id) }
+        runCurrent()
+        assertEquals(TalkTools.TAPPING, c.tool("confirm_action", "proposal_id" to id).s("error"))
+        gate.complete(Unit)
+        assertEquals("true", tap.await().s("ok"))
+        assertEquals(listOf("keys c1 s1 [Escape]"), c.api.actions)
+    }
+
+    @Test
+    fun aReadAfterTheYesStartsTheWindowOver() = runTest {
+        val c = Call(this, question.copy(pendingTool = null, status = SessionStatus.BUSY))
+        val id = c.tool("propose_message", "text" to "use staging").s("proposal_id")!!
+        c.operatorSays("okay read me the diff first")
+        c.tool("get_transcript")
+        val r = async { c.tool("confirm_action", "proposal_id" to id) }
+        advanceTimeBy(Proposals.TRANSCRIPT_WAIT_MS + 1)
+        assertEquals(TalkTools.NO_SPOKEN_YES, r.await().s("error"))
+        assertTrue(c.api.actions.isEmpty())
+    }
+
+    @Test
+    fun aMenuWithSeveralQuestionsIsNotAnswered() = runTest {
+        val c = Call(this, question.copy(questionCount = 2))
+        val r = c.tool("propose_answer", "option" to 1, "label" to "Postgres")
+        assertTrue(r.s("error")!!.startsWith("the menu has 2 questions, and Talk answers only a menu with one"))
+        assertEquals(null, c.proposals.card.value)
     }
 
     @Test

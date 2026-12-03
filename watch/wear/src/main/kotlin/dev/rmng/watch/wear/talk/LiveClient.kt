@@ -100,6 +100,9 @@ interface LiveLink {
  *   deadline. On a dropped connection it resumes with the handle, or starts fresh on a new token
  *   when it has none. A resume does not use the token up, a fresh session does.
  * - [Config.refreshLeadMs] before the token expires it mints a new one and resumes on it.
+ * - It gives up after [Config.maxReconnects] reconnects in a row. The count starts over only
+ *   once a connection has stayed Ready for [Config.stableMs], so a server that accepts the setup
+ *   and then closes cannot make it mint tokens without end.
  * - It watches the socket's send queue: [Link.SLOW] past [Config.slowQueueMs] of audio, and
  *   [Link.STALLED] past [Config.stallQueueMs], where audio frames are dropped until it drains.
  *
@@ -122,6 +125,8 @@ class LiveClient(
         val refreshLeadMs: Long = 5 * 60_000,
         val goAwayMarginMs: Long = 1_000,
         val setupTimeoutMs: Long = 10_000,
+        /** A connection Ready this long starts the reconnect count over. */
+        val stableMs: Long = 30_000,
         val slowQueueMs: Long = 500,
         val stallQueueMs: Long = 2_000,
     )
@@ -164,7 +169,7 @@ class LiveClient(
         data class Timer(override val gen: Int, val kind: TimerKind) : Input
     }
 
-    private enum class TimerKind { SETUP, GO_AWAY, REFRESH }
+    private enum class TimerKind { SETUP, GO_AWAY, REFRESH, STABLE }
 
     private val inbox = Channel<Input>(Channel.UNLIMITED)
     private var loop: Job? = null
@@ -274,6 +279,7 @@ class LiveClient(
                 }
                 TimerKind.GO_AWAY -> move("goAway deadline")
                 TimerKind.REFRESH -> refresh()
+                TimerKind.STABLE -> if (_state.value is State.Ready) attempts = 0
             }
         }
     }
@@ -282,7 +288,7 @@ class LiveClient(
         when (e) {
             LiveEvent.SetupComplete -> {
                 val resumed = resuming
-                attempts = 0
+                timer(config.stableMs, TimerKind.STABLE)
                 live = socket
                 _state.value = State.Ready(resumed)
                 if (!resumed) session?.opening?.takeIf { it.isNotBlank() }?.let { socket?.send(LiveProtocol.clientContent(it, true)) }

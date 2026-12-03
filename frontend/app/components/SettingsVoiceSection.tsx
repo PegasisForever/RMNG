@@ -4,7 +4,8 @@ import type { VoiceConfig } from "~/lib/wire/VoiceConfig";
 
 /** Talk on the watch: a voice call with Gemini Live about one session. It uses the Gemini key
  *  of stuck detection, so the key field shows here only while stuck detection uses ChatGPT
- *  and hides it. */
+ *  and hides it. The field here is masked, so an operator on ChatGPT who never uses Talk
+ *  does not see a stored key in clear text. */
 export function SettingsVoiceSection({
   voice,
   geminiKey,
@@ -36,8 +37,9 @@ export function SettingsVoiceSection({
       </label>
       {showKey ? (
         <div className="mt-3">
-          <Field label="Gemini API key (visible, shared with stuck detection)">
+          <Field label="Gemini API key (shared with stuck detection)">
             <input
+              type="password"
               value={geminiKey}
               onChange={(e) => onGeminiKeyChange(e.target.value)}
               placeholder="(none)"

@@ -110,8 +110,8 @@ pub struct SessionPending {
     /// The same as [`SessionTool::input`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub input: Option<String>,
-    /// The open call's whole input JSON, read from the transcript's newest call of this tool,
-    /// at most 16 KB. Only `GET /api/hosts/:id/sessions/:sid` sets it, never the list or the
+    /// The open call's whole input JSON, read from the transcript's `tool_use` block with the
+    /// hook's tool use id for that call, at most 16 KB. Only `GET /api/hosts/:id/sessions/:sid` sets it, never the list or the
     /// event stream.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub full: Option<String>,

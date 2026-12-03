@@ -21,7 +21,7 @@ class ProposalsTest {
         for (said in listOf(
             "yes", "Yeah.", "yeah do that", "sure, go with two", "Sure", "okay", "OK go ahead", "yep",
             "sounds good", "go for it", "that's right", "Yes please.", "do it", "alright", "absolutely",
-            "uh huh", "perfect, send it", "correct",
+            "uh huh", "perfect, send it", "correct", "please do", "that's fine",
         )) {
             assertEquals(said, YES, Affirmation.verdict(said, option = if ("two" in said) 2 else null))
         }
@@ -37,6 +37,10 @@ class ProposalsTest {
             assertEquals(said, NO, Affirmation.verdict(said))
         }
         for (said in listOf("", "   ", "the database one", "tell me more")) assertEquals(said, NONE, Affirmation.verdict(said))
+        // "Please", "right" and "fine" often start a request rather than agree.
+        assertEquals(NONE, Affirmation.verdict("please explain option two", option = 2))
+        assertEquals(NONE, Affirmation.verdict("right, what does it change"))
+        assertEquals(NONE, Affirmation.verdict("fine"))
     }
 
     @Test
@@ -78,6 +82,28 @@ class ProposalsTest {
         // A second playback-done does not restart the window.
         ps.onPlaybackDone()
         assertEquals("sure, go with two", ps.heardSinceProposal())
+    }
+
+    @Test
+    fun aReadStartsTheWindowOverAndTakeClaimsOnce() {
+        val ps = Proposals { 0 }
+        val p = ps.propose { id, t -> proposal(id, t) }
+        ps.restartWindow()
+        assertFalse("nothing to restart before the read-back", ps.listening())
+        ps.onPlaybackDone()
+        ps.onInputTranscript("okay read me the diff first")
+        ps.restartWindow()
+        assertFalse(ps.listening())
+        assertEquals("", ps.heardSinceProposal())
+        ps.onInputTranscript("yes")
+        assertEquals("", ps.heardSinceProposal())
+        ps.onPlaybackDone()
+        assertTrue(ps.listening())
+
+        assertNull(ps.take("p999"))
+        assertEquals(p, ps.take(p.id))
+        assertNull(ps.take(p.id))
+        assertNull(ps.card.value)
     }
 
     @Test

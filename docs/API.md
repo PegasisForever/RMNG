@@ -1013,7 +1013,7 @@ so the verdict is about the field they are looking at rather than about the stor
 | --- | --- | --- |
 | `docker` | re-runs the Docker self-setup probe and collapses the environment report (daemon reachable, sock mount, render node) into one verdict. The row-by-row breakdown is `GET /api/setup/env` | neither |
 | `judge` | puts one real stuck-detection question to GPT, which exercises the account lookup, the token refresh, the endpoint and the model name together | `value` = the account email (blank = the first imported), `model` = the GPT model |
-| `voice` | mints one Talk token for `voice.liveModel` with a short fixed instruction, which exercises the key, the model name and the voice settings together. Nothing is spoken and no Live session opens | `value` = an unsaved Gemini key (blank = `judge.geminiKey`) |
+| `voice` | mints one Talk token for the saved `voice.liveModel` with a short fixed instruction and every tool declaration Talk can send, which exercises the key, the model name, the voice settings and the tool schemas together. Nothing is spoken and no Live session opens | `value` = an unsaved Gemini key (blank = `judge.geminiKey`) |
 
 ---
 
@@ -1201,11 +1201,14 @@ The environment is inherited, so a pane is taken only from a process that owns i
 ### `GET /api/hosts/:id/sessions/:sid?tail=40&full=0` → `{ session, records: Rec[] }`
 
 While the session waits, `session.pending.full` holds the open call's whole input JSON: the
-input of the newest `tool_use` block of the pending tool in the last 512 KB of the main
-transcript, cut to 16 KB with `…`. For `AskUserQuestion` that is every question, option and
-description, which the hook's 400 characters cut off. It is left out when the transcript holds
-no such block (Codex and Cursor transcripts have none), or when the read fails or takes over
-10 s. The list and the event stream never carry it.
+input of the `tool_use` block whose id is the hook's `tool_use_id` for that call, in the last
+512 KB of the main transcript, cut to 16 KB with `…`. Without an id it is the newest block of
+the pending tool whose command or path starts with `pending.input`. One assistant message can
+hold several calls of one tool, and the newest of them is not always the one that asks. For
+`AskUserQuestion` that is every question, option and description, which the hook's 400
+characters cut off. It is left out when the transcript holds no such block (Codex and Cursor
+transcripts have none), or when the read fails or takes over 10 s. The list and the event
+stream never carry it.
 
 The newest `tail` records (at most 400). While a tailer runs (any client streams the session),
 they come from its shared ring: the records it has read since it started, up to 400, subagent
@@ -1397,9 +1400,10 @@ Talk is a real-time voice call on the watch with Gemini Live about one agent ses
 does all the context work: it reads the session, writes what the model reads, and mints a
 short-lived Gemini token. The watch opens the Live WebSocket itself with that token, streams
 audio, runs the model's tool calls, and forwards the server's strings. The Gemini API key is
-`judge.geminiKey`, whatever the judge's provider is, and it never leaves the server. Handlers
-are in [voice.rs](../crates/control-server/src/voice.rs). Everything the model reads is written
-in [voice_prompt.rs](../crates/control-server/src/voice_prompt.rs), and the shapes are in
+`judge.geminiKey`, whatever the judge's provider is. The watch never gets it, only the token.
+`GET /api/config` returns it verbatim, like preset Linear keys. Handlers are in
+[voice.rs](../crates/control-server/src/voice.rs). Everything the model reads is written in
+[voice_prompt.rs](../crates/control-server/src/voice_prompt.rs), and the shapes are in
 [crates/wire/src/voice.rs](../crates/wire/src/voice.rs).
 
 Every route answers 404, 409 and 503 as the session routes do.
@@ -1421,7 +1425,9 @@ implements.
    characters. The block has the session (current), what it asks with every question and option
    (current), what the agent said last (current), the recent transcript newest first
    (background), and the host agent (background, only while it works or within an hour of its
-   last reply). Paths become a folder name, and code blocks become a note of their length.
+   last reply). The session's working folder is given by its last part only, and code blocks
+   become a note of their length. Tool lines in the transcript keep their command or path, cut
+   to 200 characters.
 5. It declares the tools the watch named that the server knows and that can work on this
    session: `propose_answer` and `propose_approve` for Claude Code only, `propose_host_task`
    and `get_host_chat` only when `assistant.url` is set. Every tool is `BLOCKING`.
@@ -1448,8 +1454,11 @@ implements.
 | `hostTaskPrefix` | goes before every job Talk hands to the host agent: a line naming the session, then the marker |
 | `state` | `VoiceState`, below |
 
-The reply is a few KB at most, far under the phone relay's 90,000-byte cap. The judge briefs and
-the mint run within 3 s and 7 s, so the whole request stays under the relay's 15 s.
+The reply is a few KB at most, far under the phone relay's 90,000-byte cap. Each judge brief,
+including a Codex token refresh, runs within 3 s, and the mint within 7 s. The session read
+before them has no budget of its own beyond the 10 s of each transcript read, so a slow read
+can push the request past the phone relay's 15 s. The watch then shows "Talk did not start"
+with Try again.
 
 ### `POST /api/voice/read` → `{ text, state: VoiceState }`
 
@@ -1471,8 +1480,9 @@ The few facts the watch checks a proposed action against.
 | `agent`, `status`, `waitingFor`, `send`, `keys` | as on `AgentSession` |
 | `pendingTool` | the tool a waiting session asks about |
 | `question`, `options` | the first question an `AskUserQuestion` menu shows, and its option labels in menu order. Key `1` picks the first |
-| `destructive` | the pending permission prompt runs a clearly destructive command: `rm`, `sudo` or `doas`, `shred`, `dd`, `wipefs`, `mkfs`, `find -delete` or `-exec rm`, `git push` with a force flag, `--delete`, `--mirror` or a `+` or `:` refspec, `git reset --hard`, a forced `git clean`, `git branch -D`, or SQL with `DROP TABLE`, `DROP DATABASE`, `DROP SCHEMA` or `TRUNCATE TABLE`. Read from the call's `command`. A command that hides its intent in a script is not caught |
-| `tapOnly` | `destructive` while `voice.tapOnlyDestructive` is on. The watch then runs an action only from a tap or double pinch on its Confirm, never from a spoken yes. A spoken refusal still works |
+| `questionCount` | how many questions the `AskUserQuestion` menu shows, one at a time. 0 for any other dialog, or when the questions do not parse. The watch proposes an answer only when it is 1: a number key answers whichever question is on screen, and the server cannot see which one that is |
+| `destructive` | the pending permission prompt runs a clearly destructive command: `rm`, `sudo` or `doas`, `shred`, `dd`, `wipefs`, `mkfs`, `find -delete` or `-exec rm`, `git push` with a force flag, `--delete`, `--mirror` or a `+` or `:` refspec, `git reset --hard`, a forced `git clean`, `git branch -D`, or SQL with `DROP TABLE`, `DROP DATABASE`, `DROP SCHEMA` or `TRUNCATE TABLE`. Read from the call's `command` in `pending.full` and from the hook's own input, and a match in either counts. A command that hides its intent in a script is not caught |
+| `tapOnly` | `destructive` while `voice.tapOnlyDestructive` is on, and always while the pending tool is `Agent` or `Task`. A prompt that opens during one of those is a subagent's, and the server cannot see its command, so the model is told that instead of a command. The watch then runs an action only from a tap or double pinch on its Confirm, never from a spoken yes. A spoken refusal still works |
 | `key` | changes whenever the status, the pending tool, its input or `since` changes. An action proposed under one key runs only while a fresh read still has it |
 
 ### `GET /api/voice/events?clone=&sid=` → SSE
@@ -1483,7 +1493,9 @@ chat, and the watch forwards each note as it is.
 1. A named `note` event `{ text, speak }` for each change the call cares about. `speak` true
    means the watch sends it as a turn the model answers (`turnComplete: true`) once neither side
    is speaking. False means silent context (`turnComplete: false`).
-   - The session starts waiting, or its question changes: spoken, with what it asks now.
+   - The session starts waiting, or its question changes: spoken, with what it asks now. The
+     server first reads `pending.full` as the single-session GET does, for at most 3 s, so a
+     long question keeps every option. Past that the note has the hook's 400 characters.
    - The session stops waiting (the question was answered or dismissed, maybe at the keyboard):
      spoken.
    - Any other status change: silent.

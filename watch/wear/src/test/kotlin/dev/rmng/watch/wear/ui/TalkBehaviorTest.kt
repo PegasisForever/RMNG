@@ -106,6 +106,20 @@ class TalkBehaviorTest {
         rule.onNode(hasContentDescription("End the call")).assertDoesNotExist()
     }
 
+    @Test fun aNewCardTakesNoConfirmUntilItHasShownAMoment() {
+        show(TalkData.live.copy(turn = Turn.MODEL))
+        ui = ui.copy(card = TalkData.answer)
+        settle(32)
+        // A touch or pinch on its way as the card rises does nothing.
+        rule.onNode(hasContentDescription("Confirm")).performClick()
+        rule.runOnIdle { gestures.pinch() }
+        settle(32)
+        assertEquals(emptyList<String>(), did)
+        settle()
+        rule.onNode(hasContentDescription("Confirm")).performClick()
+        assertEquals(listOf("confirm"), did)
+    }
+
     @Test fun duringTheCountdownUndoShowsAndNothingTakesThePinch() {
         show(TalkData.live.copy(card = TalkData.answer, countdown = Countdown("p1", 0, 2_000)))
         assertEquals(emptyList<String>(), gestures.labels)

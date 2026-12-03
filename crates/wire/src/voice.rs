@@ -119,6 +119,11 @@ pub struct VoiceState {
     /// key `1` picks the first. Empty for any other dialog.
     #[serde(default)]
     pub options: Vec<String>,
+    /// How many questions the `AskUserQuestion` menu shows, one at a time. Talk answers only
+    /// a menu with one: a number key answers whichever question is on screen, and the server
+    /// cannot see which one that is. 0 for any other dialog, or when the questions do not parse.
+    #[serde(default)]
+    pub question_count: u32,
     /// How `POST .../message` delivers, or `null` when the session is read only.
     pub send: Option<SendVia>,
     /// A tmux pane is known, so `POST .../keys` works.
@@ -159,6 +164,7 @@ mod tests {
             pending_tool: None,
             question: None,
             options: Vec::new(),
+            question_count: 0,
             send: None,
             keys: false,
             destructive: false,
@@ -168,7 +174,7 @@ mod tests {
         assert_eq!(
             serde_json::to_value(&s).unwrap(),
             serde_json::json!({
-                "agent": "claude", "status": "idle", "options": [], "send": null,
+                "agent": "claude", "status": "idle", "options": [], "questionCount": 0, "send": null,
                 "keys": false, "destructive": false, "tapOnly": false, "key": "k"
             })
         );

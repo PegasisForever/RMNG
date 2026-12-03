@@ -79,6 +79,7 @@ class TalkService : Service() {
         val audio = getSystemService(AudioManager::class.java) ?: return
         val request = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_EXCLUSIVE)
             .setAudioAttributes(AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_VOICE_COMMUNICATION).setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build())
+            .setAcceptsDelayedFocusGain(true)
             .setOnAudioFocusChangeListener { change ->
                 when (change) {
                     AudioManager.AUDIOFOCUS_GAIN -> talk.focus(lost = false)
@@ -87,7 +88,9 @@ class TalkService : Service() {
             }
             .build()
         focus = request
-        // Refused while a phone call holds the audio: the call pauses until focus comes.
+        // Delayed while a phone call holds the audio: the call pauses, resumes on the later
+        // AUDIOFOCUS_GAIN, and ends if that does not come within TalkConfig.focusEndMs. A
+        // refusal pauses it the same way, and no gain follows.
         if (audio.requestAudioFocus(request) != AudioManager.AUDIOFOCUS_REQUEST_GRANTED) talk.focus(lost = true)
     }
 
@@ -168,44 +171,60 @@ class ServiceTalkHost(private val context: Context) : TalkHost {
 
 /**
  * [TalkPlatform] on the watch. The Gemini socket gets an OkHttp client of its own, bound to the
- * call's network with `Network.socketFactory` (design 6.1): Wi-Fi when it is up, else Wi-Fi
- * if it comes up within [WIFI_WAIT_MS], else the default network. The RMNG transport keeps its
- * own path.
+ * call's network with `Network.socketFactory` (design 6.1): Wi-Fi when it is up or comes up
+ * within [WIFI_WAIT_MS], else the default network. The RMNG transport keeps its own path.
+ *
+ * The call holds its own Wi-Fi request for as long as it uses Wi-Fi, so the watch keeps Wi-Fi
+ * up with the screen off. Each connection, a reconnect too, binds to the Wi-Fi network the
+ * request has now. When there is none, it goes over the default network.
  */
 class AndroidTalkPlatform(context: Context) : TalkPlatform {
     private val app = context.applicationContext
     private val cm = app.getSystemService(ConnectivityManager::class.java)
-    private var network: Network? = null
+    /** The Wi-Fi network the call's request has now, or null. Set from the callback's thread. */
+    @Volatile private var network: Network? = null
+    /** The request is held for the call, past [prepareNetwork]'s wait. */
+    @Volatile private var holding = false
     private var callback: ConnectivityManager.NetworkCallback? = null
     private var http: OkHttpClient? = null
 
     override suspend fun prepareNetwork() {
-        val active = cm.activeNetwork
-        if (active != null && cm.getNetworkCapabilities(active)?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true) {
-            network = active
-            return
-        }
-        network = withTimeoutOrNull(WIFI_WAIT_MS) {
+        // Asked even when Wi-Fi is up already: the request is what keeps it up during the call.
+        val first = withTimeoutOrNull(WIFI_WAIT_MS) {
             suspendCancellableCoroutine { cont ->
                 val cb = object : ConnectivityManager.NetworkCallback() {
                     override fun onAvailable(n: Network) {
-                        if (cont.isActive) cont.resume(n)
+                        if (cont.isActive) cont.resume(n) else if (holding) network = n
+                    }
+
+                    override fun onLost(n: Network) {
+                        if (network == n) network = null
                     }
                 }
                 callback = cb
                 cm.requestNetwork(NetworkRequest.Builder().addTransportType(NetworkCapabilities.TRANSPORT_WIFI).addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET).build(), cb)
             }
         }
-        if (network == null) unregister()
+        if (first == null) {
+            unregister()
+            return
+        }
+        network = first
+        holding = true
     }
 
     override fun link(scope: CoroutineScope, mint: suspend () -> VoiceSession): LiveLink {
         val client = OkHttpClient.Builder()
-            .apply { network?.let { socketFactory(it.socketFactory) } }
             .readTimeout(0, TimeUnit.MILLISECONDS)
             .build()
         http = client
-        return LiveClient(OkHttpLiveConnector(client), scope, mint)
+        // Picked at each connect, so a reconnect after Wi-Fi went uses the network there is.
+        val connector = LiveConnector { url, listener ->
+            val wifi = network
+            val bound = if (wifi != null) client.newBuilder().socketFactory(wifi.socketFactory).build() else client
+            OkHttpLiveConnector(bound).connect(url, listener)
+        }
+        return LiveClient(connector, scope, mint)
     }
 
     override fun audio(sink: AudioSink, fullDuplex: Boolean): CallAudio {
@@ -222,6 +241,7 @@ class AndroidTalkPlatform(context: Context) : TalkPlatform {
     override fun screenOn(): Boolean = app.getSystemService(PowerManager::class.java)?.isInteractive != false
 
     override fun release() {
+        holding = false
         unregister()
         network = null
         http?.let {

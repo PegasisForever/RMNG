@@ -525,7 +525,8 @@ Ports, the data directory, the clone socket and the Docker socket are constants 
   `en-US`. Empty or `auto` lets the model choose, and a set code also pins the language in the
   system instruction), `tapOnlyDestructive` (default `true`: an action on a session whose
   permission prompt runs a clearly destructive command takes a tap or double pinch on the watch,
-  never a spoken yes), and `spokenMarker` (default `true`: text Talk sends to a session or the
+  never a spoken yes. A prompt a subagent asks takes a tap whatever this says, because the server
+  cannot see its command), and `spokenMarker` (default `true`: text Talk sends to a session or the
   host agent starts with `(spoken on the watch)`, so the agent reads odd words as misheard
   speech). `PUT /api/config` keeps a stored string when it gets an empty one, which is why
   `default` and `auto` are the words that clear `voice` and `languageCode`.

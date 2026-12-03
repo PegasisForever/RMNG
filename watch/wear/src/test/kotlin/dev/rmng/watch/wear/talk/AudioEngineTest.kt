@@ -72,6 +72,8 @@ class AudioEngineTest {
         var written = 0L
         var played = 0L
         var released = false
+        /** Runs once inside the next write, as another thread's flush would. */
+        var duringWrite: (() -> Unit)? = null
         override fun play() {
             events += "play"
         }
@@ -84,6 +86,10 @@ class AudioEngineTest {
             played = 0
         }
         override fun write(pcm: ByteArray, offset: Int, size: Int): Int {
+            duringWrite?.let {
+                duringWrite = null
+                it()
+            }
             written += size / 2
             events += "write ${size / 2}"
             return size
@@ -227,6 +233,28 @@ class AudioEngineTest {
         r.engine.pause(false)
         r.engine.captureStep()
         assertEquals(1, r.sink.frames.size)
+    }
+
+    @Test fun aPausedEngineDropsAudioThatArrives() {
+        val r = Rig()
+        r.engine.pause(true)
+        r.engine.play(pcm(300))
+        // Nothing was queued: a playStep would block on the empty queue.
+        r.engine.modelTurnEnded()
+        r.engine.playStep(0)
+        assertFalse(r.engine.modelSpeaking)
+        assertFalse(r.out.events.any { it == "play" || it.startsWith("write") })
+        r.engine.pause(false)
+        r.engine.play(pcm(300))
+        assertTrue(r.engine.modelSpeaking)
+    }
+
+    @Test fun aFlushDuringAWriteLeavesNothingInTheTrack() {
+        val r = Rig()
+        r.engine.play(pcm(300))
+        r.out.duringWrite = { r.engine.flush() }
+        r.engine.playStep(0)
+        assertEquals("the chunk written after the flush is dropped", "flush", r.out.events.last())
     }
 
     @Test fun fullDuplexSendsOverTheModel() {

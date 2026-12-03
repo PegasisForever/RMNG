@@ -522,6 +522,7 @@ mod tests {
         s.pending = Some(SessionPending {
             tool: "Bash".into(),
             input: Some("rm -rf\ntarget".into()),
+            full: None,
         });
         assert_eq!(status(&s), "waiting (permission prompt)");
         assert_eq!(activity(&s), "asks Bash rm -rf ⏎ target");

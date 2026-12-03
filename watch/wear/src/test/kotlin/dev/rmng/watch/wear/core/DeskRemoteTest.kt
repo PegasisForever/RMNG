@@ -129,6 +129,32 @@ class DeskRemoteTest {
         assertNull(s.due())
     }
 
+    @Test fun turningBackToTheDeskWhileASwitchIsInFlightSwitchesBackOnceItLands() {
+        val s = DeskSwitch(desk = "a", target = "a")
+        s.aim("b")
+        s.rest()
+        assertEquals("b", s.due())
+        s.aim("a")
+        s.rest()
+        assertNull("b is in flight", s.due())
+        assertEquals(DeskSwitch.Outcome.STALE, s.done("b", null))
+        assertEquals("the desk now shows b, and the crown rested on a", "a", s.due())
+        assertEquals(DeskSwitch.Outcome.SHOWN, s.done("a", null))
+        assertNull(s.due())
+    }
+
+    @Test fun aShownCloneIsNotSwitchedToWhenASwitchLands() {
+        val s = DeskSwitch(desk = "a", target = "a")
+        s.aim("b")
+        s.rest()
+        assertEquals("b", s.due())
+        s.aim("c")
+        s.show("a")
+        s.rest()
+        assertEquals(DeskSwitch.Outcome.STALE, s.done("b", null))
+        assertNull("a was shown, not aimed", s.due())
+    }
+
     @Test fun aFailureShowsAndDoesNotRetryOnItsOwn() {
         val s = DeskSwitch(desk = "a", target = "a")
         s.aim("b")
