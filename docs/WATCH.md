@@ -57,13 +57,13 @@ sends it as the summary's `attention` list.
   status, the tool it runs or the question it asks, and its last words. The list refreshes every
   3 seconds while it is on screen. While the screen is dimmed, it refreshes about once a minute,
   when the watch wakes the app.
-- **Session.** A live transcript of one session. Speak, "Interrupt and speak" and Read aloud
+- **Session.** A live transcript of one session. Speak, "Interrupt and speak" and Talk
   sit at the bottom. Quick replies show as one-tap chips while the session takes messages and is
   neither busy nor waiting, and "More replies" opens the full list. When you have scrolled up, a
   pill counts the new rows. While the session waits, its question scrolls to the top of the
   screen, and new rows or reading aloud do not move it from there. If its tmux pane is known,
   number keys follow the question in the list and Esc is the bottom button, until it stops
-  waiting. A tap on a tool row shows its result. A result over 900 characters is cut there and
+  waiting. "Talk it through" follows the keys. A tap on a tool row shows its result. A result over 900 characters is cut there and
   ends with Open on phone. See
   [Talking to sessions](#talking-to-sessions).
 - **Voice.** Speak opens a listening screen that shows the words as they are heard. When you
@@ -73,12 +73,16 @@ sends it as the summary's `attention` list.
   then the system keyboard.
 - **Double pinch.** On Wear OS 7 (API level 37) and later, Pixel Watch's one-handed double pinch
   does the one thing a screen leads with. On the fleet it opens the clone that needs you, and on
-  that clone it presses Sessions, which leads to the waiting session. On a session that is not
-  waiting it presses Speak, and on the voice screen Send now. A pinch never answers a waiting
-  session. A wrist turn stays the system's back. See [Double pinch](#double-pinch).
-- **Read aloud.** Speaks the newest assistant message and highlights the word being read. A tap
-  stops it. With "Auto read aloud" on, an open session or host chat screen reads new assistant
-  text as it arrives.
+  that clone it presses Sessions, which leads to the waiting session. On a waiting session it
+  starts Talk, which sends nothing. On a session that is not waiting it presses Speak, and on
+  the voice screen Send now. During a call it presses Confirm on a proposal card. A wrist turn
+  stays the system's back. See [Double pinch](#double-pinch).
+- **Talk.** A voice call with Gemini about the open session: it explains what the session asks,
+  talks it through with you, and acts on the session only after you agree. See [Talk](#talk).
+- **Read aloud.** With "Auto read aloud" on, an open session or host chat screen reads new
+  assistant text as it arrives and highlights the word being read. A tap stops it. On a
+  session, the Talk button shows a moving equalizer while it reads. The host chat keeps its
+  Read aloud button, which speaks the newest message.
 - **Host chat.** The clone's host agent thread (the per-clone assistant chat in the web app).
   Tap the host agent card on the clone screen to open it. Speak sends a message. While the host
   agent works, a stop button ("Stop the host agent") ends its turn. Read aloud works as on a
@@ -110,10 +114,10 @@ sends it as the summary's `attention` list.
   through the clones, in the fleet's order, and the screen shows the clone's state and title
   large. When the crown rests on a clone for half a second, that clone goes on the desk. See [Desk
   remote](#desk-remote).
-- **Settings.** Server URL, Wi-Fi URL, Transport, Quick replies, Auto read aloud and Haptics. See
+- **Settings.** Server URL, Wi-Fi URL, Transport, Quick replies, Auto read aloud, Haptics and the Voice test. See
   [On the watch](#on-the-watch).
 - **Always on.** When you lower your wrist, the open screen stays up, dimmed: fills turn to thin
-  outlines, rings to thin lines, and Speak and the other bottom buttons hide. Nothing moves.
+  outlines, rings to thin lines, and Speak and the other bottom buttons hide. A Talk call goes on. Nothing moves.
   Streams keep running, but the screen shows their news, the time and the ages only about once
   a minute, when the watch wakes the app. A dialog, such as Open on phone's, steps aside, and a
   double pinch does nothing. Raise your wrist and the screen comes back where you left it, with
@@ -428,7 +432,7 @@ instead, use Settings at the end of the fleet list. It is there before the first
 | Auto read aloud | Reads new assistant text on an open session or host chat screen. Off by default. |
 | Haptics | On by default. |
 | Watch face | Installs the RMNG watch face bundled in the app and makes it your watch face. See [Install the face from the watch](#install-the-face-from-the-watch). |
-| Voice test | Measures what Talk, the coming voice call with Gemini, needs from this watch. See [Voice test](#voice-test). |
+| Voice test | Measures what [Talk](#talk) needs from this watch. Its screen also has the "Talk full duplex" switch. See [Voice test](#voice-test). |
 
 The line at the top of Settings shows the path in use, such as `Live via <phone name>`.
 
@@ -457,6 +461,11 @@ live agent session in the fleet. The call talks about that session, a waiting on
 Leaving the screen stops the test. The mic, the speaker, the socket and the network request are
 released when it ends.
 
+Under the lines, **Talk full duplex** keeps the mic open while Gemini talks, so you can talk
+over it. It is off by default. Turn it on only if the `aec` line shows the echo canceler
+attached and enabled, and a call of a few turns over the speaker shows no captions of Gemini's
+own words as yours. It takes effect at the next call.
+
 | Transport | What the code does |
 | --- | --- |
 | Auto (default) | The phone relay when the phone app is a reachable Data Layer node, else Direct with the Wi-Fi URL or Server URL. With neither, "No phone and no server URL". |
@@ -471,7 +480,9 @@ Permissions the watch asks for:
 - **Local network**, on Wear OS 7 or later, when the path first becomes Direct after the app
   opens. An app that targets API level 37 needs it to reach an address on the local network.
 - **Microphone**, when you tap Speak on a watch that has a speech recognition service. If you
-  deny it, Speak uses the system recognizer.
+  deny it, Speak uses the system recognizer. Talk asks for it too, and does not start without it.
+- **Notifications**, once, with the microphone when you first start Talk. Without it the call
+  still runs, but its notification with End does not show.
 - **Set the watch face** (`com.google.wear.permission.SET_PUSHED_WATCH_FACE_AS_ACTIVE`), when
   the watch face entry in Settings installs the face. It is asked once. After a denial, the entry
   opens the app's page in the system settings.
@@ -772,6 +783,99 @@ again until it raises a new attention event. When the stream reconnects, the pho
 clones that need you, have no notification and were not dismissed. It skips a clone that stops
 needing you before its turn. Only the first one posted makes a sound.
 
+## Talk
+
+Talk is a voice call with Gemini Live about one session. Gemini reads the session's question and
+recent work from the server, explains it in a few words, and talks it through with you. It acts
+on the session only after you agree, and only through the watch's checks. It needs a Gemini API
+key on the server (Settings, LLM, Talk on the watch).
+
+### Start a call
+
+- On a session, tap **Talk**, right of Speak.
+- On a waiting session, tap **Talk it through** under the keys, or double pinch. The pinch
+  sends nothing to the session.
+
+The first time, the watch asks for notifications, and for the microphone unless Speak already
+has it. Without the microphone, the call does not start. Talk is off while the
+session's stream cannot reach the server, and on a session that ended.
+
+### During the call
+
+- The top line shows the session's state dot and title.
+- The orb in the middle is green and follows your voice while you talk. It is grey and follows
+  Gemini's voice while Gemini talks. The ring around it is blue while the call connects, amber
+  while it reconnects or the connection is slow, and a still grey line when the call is live.
+- Captions show what Gemini says in white and what you say in green, newest at the bottom.
+  Turn the crown to read earlier lines.
+- The watch talks in turns. While Gemini speaks, the mic sends nothing. A tick tells you when
+  the mic opens again. To cut Gemini off, tap anywhere or double pinch. Its voice stops and the
+  mic opens. While a proposal card shows, the pinch and the card's buttons belong to the card.
+- Gemini speaks through the watch speaker. Auto read aloud stays quiet during a call.
+- When the session sends news, such as the question being answered at the desk or the host
+  agent replying, Gemini hears it. Anything it should say waits until neither of you is
+  talking.
+
+### Confirm an action
+
+When you tell Gemini what to do, a card rises with the exact action, such as "Answer 2. Move to
+the server store", and the watch plays two clicks. Then either:
+
+- **Say yes.** Gemini asks a yes or no question. Answer it after Gemini has finished. The watch
+  shows a 2 second ring around Confirm, with Undo. When the ring fills, the action runs. Undo,
+  talking, or lowering your wrist stops it.
+- **Tap Confirm, or double pinch.** The action runs at once.
+
+Cancel on the card drops the action and tells Gemini. A permission prompt that runs a
+destructive command shows "Needs a tap": only Confirm runs it. Nothing runs while the screen is
+dimmed or off. Gemini asks you to raise your wrist. A delivered action plays the confirm
+haptic. A refusal, a failure or an unsure result plays the heavy click, and Gemini says what
+happened. An action that timed out is never sent again.
+
+Text you dictate for the session goes out with "(spoken on the watch)" in front, so the agent
+knows it came from speech.
+
+### End a call
+
+- Tap **End**, press back, or swipe the session away.
+- Tap **End** on the "Talking about <session>" notification.
+- Say goodbye. Gemini ends the call when its goodbye has played.
+- After 3 minutes with neither of you talking, Gemini asks whether to keep talking. After about
+  5 minutes the call ends. While the host agent works on a job you gave it during the call, the
+  call waits up to 10 minutes.
+- When a phone call takes the audio, the call pauses. If the audio is not back within a minute,
+  the call ends.
+
+The watch plays one low tick, and returns to the session. The mic, the speaker, the socket, the
+Wi-Fi request and the wake lock are released at once.
+
+### When a call does not start
+
+| The screen says | Why | What to do |
+| --- | --- | --- |
+| Set a Gemini key in RMNG Settings | The server has no Gemini API key | Add it in the web app's Settings, then start again |
+| Talk is off in RMNG Settings | Talk is turned off on the server | Turn it on in the web app's Settings |
+| Gemini unreachable | The server could not get a token from Google. Google's first line follows | Try again |
+| Can't reach RMNG | The token request did not reach the server | Check the path on the fleet screen, then Try again |
+| Microphone unavailable | Another app holds the mic, or the mic stopped | Try again |
+| Connection lost | The connection to Gemini dropped and did not come back after 3 tries | Try again |
+
+While the call reconnects, the captions say "Reconnecting". "Slow connection" means the audio
+backs up on the way out, over half a second of it. Past 2 seconds, the watch drops your audio
+until the backlog drains.
+
+### The notification and the battery
+
+A call runs in a foreground service with one silent notification, "Talking about <session>",
+with End. It shows only during a call. Android requires it for a mic that keeps working with the
+screen off. The watch asks for no Live Update or Ongoing Activity.
+
+To save the watch's battery and CPU, the watch does no audio processing of its own beyond the
+platform's echo canceler and noise suppressor. It records at 16 kHz and plays at 24 kHz with no
+resampling. It sends 40 ms frames and leaves voice detection to Gemini. If Wi-Fi is up, the
+call uses it, else the watch asks for Wi-Fi for up to 3 seconds, else it uses the default
+network. Nothing of Talk runs when no call does.
+
 ## Desk remote
 
 The desk is the clone the web app has selected. `POST /api/activate` switches it on every open
@@ -820,7 +924,8 @@ the system's back, and on the voice screen it cancels, as back does.
 | Fleet | Opens the clone the "need you" count leads with, from its card. |
 | Clone | Presses Sessions while one of the clone's sessions waits. |
 | Sessions | Opens the first waiting session. |
-| Session | When you have scrolled up, goes to the newest message. At the newest message, presses Speak. |
+| Session | When you have scrolled up, goes to the newest message. At the newest message, presses Speak. On a waiting session, starts Talk. |
+| Talk | Presses Confirm on a proposal card, except during its countdown. With no card, stops Gemini while it talks. |
 | Voice | Presses Send now once words show. After a miss, presses Try again. |
 | Desk remote | Opens the clone the remote shows. |
 
@@ -834,8 +939,10 @@ instead of growing from its card. A pinch aimed at the screen coming into view d
 A reply is a raise of the wrist, a pinch for Speak, your words and a pinch to send. If you had
 scrolled up, one more pinch comes first. A pinch never:
 
-- answers a waiting session. Its question or permission prompt takes a tap on a number key,
-  and the voice screen over a waiting session takes no pinch either.
+- answers a waiting session from the session screen. Its question or permission prompt takes a
+  tap on a number key, and the voice screen over a waiting session takes no pinch either. The
+  pinch there starts Talk, which sends nothing. Only Confirm on a Talk card, which shows the
+  exact action, answers by pinch.
 - presses Esc, "Interrupt and speak", a quick reply, Retry or "Send again".
 - acts on the voice screen that "Interrupt and speak" opened.
 
@@ -877,7 +984,9 @@ app's settings.
 ### Background rules
 
 The watch app holds no connection in the background. It holds the summary stream while it is
-open, and asks for Wi-Fi only then and while the Continue screen shows. The tile, the complication and the notifications depend on
+open, and asks for Wi-Fi only then and while the Continue screen shows. A Talk call is the one
+exception: its foreground service keeps the mic, the Gemini socket and a wake lock for as long as
+the call runs, also with the screen off. The tile, the complication and the notifications depend on
 the phone.
 
 The phone holds the attention stream in a foreground service, with an ongoing "Holding the
@@ -924,6 +1033,15 @@ screenshot tests on that machine. These are unchecked:
   setup message and the client's reconnects are checked against Google's documentation and a
   fake WebSocket only. Unchecked: the field mask Google accepts, binary or text frames from
   Google, the resumption of a session on a newer token, and everything the Voice test measures.
+- **A Talk call.** The call has run only against a fake Gemini link, fake audio and a fake
+  server in unit tests, and its screen in Robolectric. Unchecked on a watch: capture and
+  playback through `AudioRecord` and `AudioTrack`, where the voice track plays (speaker or a
+  Bluetooth headset), the 200 ms prebuffer, the 250 ms tail before the mic opens, whether the
+  echo canceler keeps Gemini's voice out of the mic in full duplex, and Gemini's voice detection
+  on the watch's mic. Also the foreground service and its notification, audio focus during a
+  phone call, the wake lock with the screen off, the Wi-Fi request, how the captions' pieces
+  join (the watch adds no spaces of its own), whether the countdown and Confirm feel right, and
+  the battery cost per minute of a call.
 - **Haptics.** Which vibration primitives Pixel Watch 5 supports, so which pattern each haptic
   plays there (the `RmngHaptics` log line says), and how each one feels on the wrist. Whether the
   fleet haptics come too often on a busy fleet. Whether the system's crown haptics, which the

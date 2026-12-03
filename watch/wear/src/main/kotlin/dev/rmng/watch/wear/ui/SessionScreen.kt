@@ -78,6 +78,7 @@ import dev.rmng.watch.wear.core.SessionPinch
 import dev.rmng.watch.wear.core.SessionUi
 import dev.rmng.watch.wear.core.Words
 import dev.rmng.watch.wear.graph
+import dev.rmng.watch.wear.talk.TalkTarget
 import dev.rmng.watch.wear.io.Reading
 import dev.rmng.watch.wear.io.rememberVoice
 import dev.rmng.watch.wear.net.followRoute
@@ -135,7 +136,8 @@ class SessionViewModel(graph: AppGraph, val clone: String, val sid: String, seed
             onItem = { e ->
                 val before = _ui.value.fresh
                 _ui.update { it.onEvent(e) }
-                if (e is SessionEvent.Record && graph.prefs.value.autoRead) {
+                // A Talk call has the speaker: nothing is read aloud during it.
+                if (e is SessionEvent.Record && graph.prefs.value.autoRead && !graph.talk.busy) {
                     val now = _ui.value
                     val said = now.fresh.filter { it !in before }.mapNotNull { key -> now.freshSaid(key)?.let { key to it.text } }
                     if (said.isNotEmpty()) withContext(Dispatchers.Main) { said.forEach { (key, text) -> graph.speaker.enqueue(text, key) } }
@@ -206,18 +208,11 @@ class SessionViewModel(graph: AppGraph, val clone: String, val sid: String, seed
 
     fun toggle(key: String) = _ui.update { it.toggle(key) }
 
-    /** Reads the newest assistant message aloud with the karaoke highlight, or stops reading. */
-    fun readAloud() {
-        if (graph.speaker.speaking.value) {
-            graph.speaker.stop()
-            return
-        }
-        val line = _ui.value.lines.lastOrNull { it is Line.Said && !it.sidechain && it.text.isNotBlank() } as Line.Said?
-        if (line != null) {
-            graph.speaker.speak(line.text, line.key)
-            return
-        }
-        _ui.value.view.session?.lastSaid?.takeIf { it.isNotBlank() }?.let { graph.speaker.speak(it) }
+    /** Starts a Talk call about this session. Reading aloud stops: the call has the speaker. */
+    fun talk() {
+        graph.speaker.stop()
+        val title = _ui.value.view.session?.displayTitle ?: sid.take(8)
+        graph.talk.start(TalkTarget(clone, sid, title))
     }
 
     fun stopReading() = graph.speaker.stop()
@@ -251,7 +246,8 @@ class SessionActions(
     val retry: (key: String) -> Unit = {},
     val key: (String) -> Unit = {},
     val toggle: (String) -> Unit = {},
-    val readAloud: () -> Unit = {},
+    /** Starts a Talk call about the session (asking for the microphone first). */
+    val talk: () -> Unit = {},
     val stopReading: () -> Unit = {},
     /** Opens the clone in the web app on the phone. Null: the thread offers no Open on phone. */
     val openOnPhone: (() -> Unit)? = null,
@@ -304,6 +300,10 @@ fun SessionScreen(
     val voice = rememberVoice("Say to $title", prefs.quickReplies) { text, now -> chrome.fromSpeak(vm.send(text, now), text) }
     val now = rememberNow()
     val handoff = rememberPhoneHandoff()
+    // A Talk call about this session shows over it.
+    val call by graph.talk.call.collectAsHeldState()
+    val talking = call?.takeIf { it.target.clone == clone && it.target.sid == sid }
+    val talk = rememberTalkStart(onStart = vm::talk, onRefused = { vm.say("Talk needs the microphone") })
 
     SessionView(
         ui = ui,
@@ -320,7 +320,7 @@ fun SessionScreen(
             retry = vm::retry,
             key = vm::key,
             toggle = vm::toggle,
-            readAloud = vm::readAloud,
+            talk = talk,
             stopReading = vm::stopReading,
             openOnPhone = { handoff.open(clone) },
         ),
@@ -328,21 +328,25 @@ fun SessionScreen(
         transform = transform,
         deck = deck,
         active = active,
+        talkOpen = talking != null,
     )
+    if (talking != null && active) TalkOverlay(talking, ui.view.session)
     HandoffDialogs(handoff)
 }
 
 /**
  * One agent session, live (Session.dc.html, Waiting.dc.html): the busy halo on the bezel, the
  * agent and state fixed at the top, the transcript under it (headed by the session's title)
- * following its newest record, and Speak with Interrupt and Read aloud one tap away. A waiting
+ * following its newest record, and Speak with Interrupt and Talk one tap away. A waiting
  * session turns the halo amber and scrolls its question to the top: the numbered options, then
- * the number keys, rising, and Esc as the edge button, which grows as the list reaches its end.
+ * the number keys, rising, "Talk it through", and Esc as the edge button, which grows as the
+ * list reaches its end.
  * Speak opens the voice orb, and what the operator says lands in the thread as a green bubble.
  * In a [deck], "Next session" and "Previous session" move to the neighbors in the sessions list.
  * A tool result longer than the watch shows ends with Open on phone ([SessionActions.openOnPhone]).
- * A double pinch goes to the newest row, then presses Speak ([Pinch.session]), only while the
- * session is [active]. Pure: screenshot tests drive it.
+ * A double pinch goes to the newest row, then presses Speak, and on a waiting session starts
+ * Talk ([Pinch.session]), only while the session is [active] and no call covers it
+ * ([talkOpen]). Pure: screenshot tests drive it.
  */
 @Composable
 fun SessionView(
@@ -361,6 +365,7 @@ fun SessionView(
     state: TransformingLazyColumnState = rememberTransformingLazyColumnState(),
     deck: SessionDeck? = null,
     active: Boolean = true,
+    talkOpen: Boolean = false,
 ) {
     val motion = LocalMotion.current
     val haptics = LocalHaptics.current
@@ -369,6 +374,8 @@ fun SessionView(
     val canSend = session?.canSend == true && ui.link != Link.ENDED
     val ask = Ask.of(session)
     val waitingKeys = ask != null && session?.keys == true && ui.link != Link.ENDED
+    // Talk needs the server: not while the stream is down or the session ended.
+    val canTalk = session != null && ui.link != Link.ENDED && ui.link != Link.RETRYING
     val rows = ui.rows
     val spec = rememberTransformationSpec()
     val scope = rememberCoroutineScope()
@@ -383,7 +390,7 @@ fun SessionView(
     val chips = canSend && ask == null && quickReplies.isNotEmpty() && session.status != SessionStatus.BUSY && !awaitingReply
     val status = statusLine(ui, session, canSend)
     val keys = numberKeys(ask)
-    val askItems = if (ask != null) 1 + ask.options.size + (if (waitingKeys) 1 else 0) else 0
+    val askItems = if (ask != null) 1 + ask.options.size + (if (waitingKeys) 1 else 0) + (if (canTalk) 1 else 0) else 0
     val itemCount = ITEMS_BEFORE_ROWS + rows.size + askItems + (if (status != null) 1 else 0) + (if (chips) 1 else 0)
     val follow = rememberThreadFollow(
         state,
@@ -410,21 +417,23 @@ fun SessionView(
         }
     }
 
-    // The double pinch: back to the newest row first, then Speak. Read only while it is on, so
-    // a watch without it never recomposes for it.
+    // The double pinch: back to the newest row first, then Speak. A waiting session's pinch
+    // starts Talk. Read only while it is on, so a watch without it never recomposes for it.
     val pinchOn = LocalPinch.current.enabled
     val pinch = if (!pinchOn) SessionPinch.NONE else Pinch.session(
         shown = active && transform?.moving != true,
         loading = rows.isEmpty() && ui.link == Link.CONNECTING,
-        covered = voice.request != null || repliesOpen,
+        covered = voice.request != null || repliesOpen || talkOpen,
         waiting = ask != null,
         following = follow.stick,
         canSpeak = canSend && !busy,
+        canTalk = canTalk,
     )
     val speakSpot = rememberPinchSpot("session.speak")
+    val talkSpot = rememberPinchSpot("session.talk")
     val endSpot = rememberPinchSpot("session.end", OneHandedGesturePriority.Scrollable)
 
-    // Interrupt, Speak and Read aloud: lowered and faded while the session waits.
+    // Interrupt, Speak and Talk: lowered and faded while the session waits.
     val bar = animateFloatAsState(if (waitingKeys) 0f else 1f, if (waitingKeys) motion.exit(Motion.SHORT_MS) else motion.settle(), label = "bar")
     // The list shows below the controls' top only once they are gone, so a question scrolling
     // into place never runs under or over them.
@@ -455,7 +464,7 @@ fun SessionView(
     // The crown's pull toward a neighbor waits while the transcript loads, the orb or the reply
     // sheet is open, a bubble flies, a notice shows, or the session is not fully open (it is
     // still growing from its card, or a back gesture shows the list).
-    val busyScreen = rememberUpdatedState((rows.isEmpty() && ui.link == Link.CONNECTING) || voice.request != null || repliesOpen || notice != null)
+    val busyScreen = rememberUpdatedState((rows.isEmpty() && ui.link == Link.CONNECTING) || voice.request != null || repliesOpen || notice != null || talkOpen)
     val origin = LocalExpandOrigin.current
     val peekCorner = with(LocalDensity.current) { PEEK_CORNER.toPx() }
     val pull = remember(deck, sid, state, chrome, origin, peekCorner) {
@@ -596,6 +605,15 @@ fun SessionView(
                                         )
                                     }
                                 }
+                                if (canTalk) {
+                                    item(key = "talk") {
+                                        TalkChip(
+                                            onTalk = actions.talk,
+                                            pinch = talkSpot.takeIf { pinch == SessionPinch.TALK },
+                                            modifier = Modifier.itemMorph(this, spec).padding(top = KEYS_GAP),
+                                        )
+                                    }
+                                }
                             }
                             status?.let { (text, color) ->
                                 item(key = "status") {
@@ -665,7 +683,7 @@ fun SessionView(
                     Modifier.zIndex(if (lowering) 1f else 0f),
                 )
 
-                // The bottom: Interrupt, Speak and Read aloud. A waiting session lowers them: its
+                // The bottom: Interrupt, Speak and Talk. A waiting session lowers them: its
                 // keys are in the list and Esc is the edge button.
                 BottomControls(
                     screen = screen,
@@ -676,13 +694,22 @@ fun SessionView(
                     orbOpen = voice.request != null,
                     chrome = chrome,
                     onSpeak = { now, from -> voice.speak(now, from) },
-                    onRead = actions.readAloud,
+                    canTalk = canTalk,
+                    onTalk = actions.talk,
+                    onStopReading = actions.stopReading,
                     modifier = Modifier.reveal(2),
                     pinch = speakSpot.takeIf { pinch == SessionPinch.SPEAK },
                 )
 
                 UnseenPill(follow, bottom = clearance - 4.dp)
                 NoticeChip(notice, Modifier.align(Alignment.BottomCenter).padding(bottom = clearance + 2.dp))
+                if (pinch == SessionPinch.TALK) {
+                    // The chip may be out of view: the pinch still starts Talk, which sends nothing.
+                    PinchAction(talkSpot, "talk it through") {
+                        haptics.play(Haptic.CLICK)
+                        actions.talk()
+                    }
+                }
                 if (pinch == SessionPinch.TO_END) {
                     PinchAction(endSpot, "go to the newest message") {
                         haptics.play(Haptic.CLICK)
@@ -939,8 +966,9 @@ private fun headerState(session: AgentSession?, link: Link, now: Long, withAgent
 
 
 /**
- * Speak with Interrupt and Read aloud on its shoulders (Session.dc.html). While the session
- * waits they lower out of the way: the keys are in the list and Esc is the edge button.
+ * Speak with Interrupt and Talk on its shoulders (Session.dc.html, Talk in Read aloud's place).
+ * While the session waits they lower out of the way: the keys are in the list, Esc is the edge
+ * button, and Talk is a chip under the keys.
  */
 @Composable
 private fun BottomControls(
@@ -952,7 +980,9 @@ private fun BottomControls(
     orbOpen: Boolean,
     chrome: ThreadChrome,
     onSpeak: (now: Boolean, from: Rect?) -> Unit,
-    onRead: () -> Unit,
+    canTalk: Boolean,
+    onTalk: () -> Unit,
+    onStopReading: () -> Unit,
     modifier: Modifier,
     pinch: PinchSpot?,
 ) {
@@ -970,7 +1000,7 @@ private fun BottomControls(
                     Icon(Icons.Halt, contentDescription = null, tint = RmngColors.AttnHi, modifier = Modifier.size(20.dp))
                 }
             },
-            right = { m -> ReadAloudButton(speaking, onRead, m) },
+            right = { m -> TalkButton(speaking, canTalk, onTalk, onStopReading, m) },
         )
     }
 }

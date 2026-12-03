@@ -129,6 +129,15 @@ open class ActionViewModel(protected val graph: AppGraph) : ViewModel() {
         }
     }
 
+    /** Shows [text] in the notice chip for a moment. */
+    fun say(text: String) {
+        viewModelScope.launch {
+            _notice.value = text
+            delay(NOTICE_MS * 2)
+            if (_notice.value == text) _notice.value = null
+        }
+    }
+
     private companion object {
         const val NOTICE_MS = 4_000L
     }

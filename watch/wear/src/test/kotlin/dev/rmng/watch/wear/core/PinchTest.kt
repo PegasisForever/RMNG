@@ -22,7 +22,8 @@ class PinchTest {
         waiting: Boolean = false,
         following: Boolean = true,
         canSpeak: Boolean = true,
-    ) = Pinch.session(shown, loading, covered, waiting, following, canSpeak)
+        canTalk: Boolean = false,
+    ) = Pinch.session(shown, loading, covered, waiting, following, canSpeak, canTalk)
 
     @Test fun aSessionAtItsNewestRowPressesSpeak() {
         assertEquals(SessionPinch.SPEAK, session())
@@ -38,10 +39,32 @@ class PinchTest {
         assertEquals(SessionPinch.NONE, session(canSpeak = false))
     }
 
-    @Test fun aWaitingSessionNeverTakesThePinch() {
+    @Test fun aWaitingSessionNeverAnswersByPinch() {
         // Its keys answer the question or the prompt, and text would answer it too.
         assertEquals(SessionPinch.NONE, session(waiting = true))
         assertEquals(SessionPinch.NONE, session(waiting = true, following = false))
+    }
+
+    @Test fun aWaitingSessionsPinchStartsTalkWhichSendsNothing() {
+        assertEquals(SessionPinch.TALK, session(waiting = true, canTalk = true))
+        // Scrolled away from the question, the pinch still starts the call.
+        assertEquals(SessionPinch.TALK, session(waiting = true, following = false, canTalk = true))
+        // Not waiting, the pinch stays Speak's.
+        assertEquals(SessionPinch.SPEAK, session(canTalk = true))
+        // A call already open over the session covers it.
+        assertEquals(SessionPinch.NONE, session(waiting = true, canTalk = true, covered = true))
+    }
+
+    @Test fun theTalkCardsConfirmTakesThePinchOutsideItsCountdown() {
+        assertEquals(TalkPinch.CONFIRM, Pinch.talk(live = true, card = true, countdown = false, confirming = false, modelSpeaking = true))
+        assertEquals(TalkPinch.NONE, Pinch.talk(live = true, card = true, countdown = true, confirming = false, modelSpeaking = false))
+        assertEquals(TalkPinch.NONE, Pinch.talk(live = true, card = true, countdown = false, confirming = true, modelSpeaking = false))
+    }
+
+    @Test fun withoutACardThePinchInterruptsGeminiOnly() {
+        assertEquals(TalkPinch.INTERRUPT, Pinch.talk(live = true, card = false, countdown = false, confirming = false, modelSpeaking = true))
+        assertEquals(TalkPinch.NONE, Pinch.talk(live = true, card = false, countdown = false, confirming = false, modelSpeaking = false))
+        assertEquals(TalkPinch.NONE, Pinch.talk(live = false, card = true, countdown = false, confirming = false, modelSpeaking = true))
     }
 
     @Test fun aSessionNotShownLoadingOrCoveredTakesNoPinch() {

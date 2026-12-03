@@ -79,6 +79,8 @@ class PinchBehaviorTest {
     private var request by mutableStateOf<OrbRequest?>(null)
     private var hearing by mutableStateOf<Hearing>(Hearing.Idle)
     private var speaks = 0
+    private var talks = 0
+    private var talkOpen by mutableStateOf(false)
     private var starts = 0
     private var finishes = 0
     private lateinit var list: TransformingLazyColumnState
@@ -123,8 +125,9 @@ class PinchBehaviorTest {
                         cancel = { hearing = Hearing.Idle },
                         closed = { request = null },
                     ),
-                    actions = SessionActions(),
+                    actions = SessionActions(talk = { talks++ }),
                     state = list,
+                    talkOpen = talkOpen,
                 )
             }
         }
@@ -183,12 +186,25 @@ class PinchBehaviorTest {
         assertEquals(1, speaks)
     }
 
-    @Test fun aWaitingSessionAndItsVoiceScreenTakeNoPinch() {
+    @Test fun aWaitingSessionsPinchStartsTalkAndAnswersNothing() {
         session(SessionData.ui(SessionData.snapshot, SessionData.said, SessionData.waiting))
-        assertEquals(emptyList<String>(), gestures.labels)
+        assertEquals(listOf("talk it through"), gestures.labels)
         rule.onNode(hasScrollAction()).performTouchInput { swipeDown(durationMillis = 300) }
         settle()
+        assertEquals("scrolled up, it still starts Talk", listOf("talk it through"), gestures.labels)
+        haptics = 0
+        pinch()
+        assertEquals(1, talks)
+        assertEquals(0, speaks)
+        assertEquals(1, haptics)
+        // The call opens over the session, which lets go of the pinch.
+        talkOpen = true
+        settle()
         assertEquals(emptyList<String>(), gestures.labels)
+    }
+
+    @Test fun theVoiceScreenOverAWaitingSessionTakesNoPinch() {
+        session(SessionData.ui(SessionData.snapshot, SessionData.said, SessionData.waiting))
         hearing = Hearing.Listening("the cookie store")
         request = OrbRequest(false, null)
         settle()

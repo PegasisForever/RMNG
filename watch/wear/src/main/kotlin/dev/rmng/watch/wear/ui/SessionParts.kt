@@ -582,3 +582,80 @@ fun NewPill(count: Int, onClick: () -> Unit, modifier: Modifier = Modifier) {
         }
     }
 }
+
+/**
+ * Talk on Speak's right shoulder, in Read aloud's old place (`--surface`, the voice wave in
+ * `--on-surface`): it starts a call with Gemini about the session. While auto read aloud speaks,
+ * it shows the moving equalizer and a tap stops the reading.
+ */
+@Composable
+fun TalkButton(speaking: Boolean, enabled: Boolean, onTalk: () -> Unit, onStopReading: () -> Unit, modifier: Modifier) {
+    SideButton(
+        if (speaking) "Stop reading" else "Talk",
+        RmngColors.Surface,
+        onClick = { if (speaking) onStopReading() else onTalk() },
+        enabled = speaking || enabled,
+        size = SIDE_BUTTON,
+        touch = SIDE_BUTTON,
+        modifier = modifier,
+    ) {
+        if (speaking) {
+            dev.rmng.watch.wear.ui.motion.Equalizer(true, color = RmngColors.WorkTx, size = 22.dp)
+        } else {
+            Icon(Icons.TalkLine, contentDescription = null, tint = RmngColors.OnSurface, modifier = Modifier.size(22.dp))
+        }
+    }
+}
+
+/**
+ * "Talk it through" under a waiting session's keys: a `--surface` pill with the voice wave
+ * that starts a call with Gemini about the question. While [pinch] is set the double pinch
+ * starts it too, and its hint stands in for the wave.
+ */
+@Composable
+fun TalkChip(onTalk: () -> Unit, pinch: PinchSpot?, modifier: Modifier = Modifier) {
+    val press = remember { MutableInteractionSource() }
+    PressHaptic(press, Haptic.CLICK)
+    val pressed by press.collectIsPressedAsState()
+    val motion = LocalMotion.current
+    val sink by animateFloatAsState(if (pressed) 0.94f else 1f, motion.snappy(), label = "talk chip press")
+    val measurer = androidx.compose.ui.text.rememberTextMeasurer()
+    val density = androidx.compose.ui.platform.LocalDensity.current
+    androidx.compose.foundation.layout.BoxWithConstraints(modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+        // The 41 mm screen has no room for the wave beside the words: the words stay whole.
+        val withWave = remember(maxWidth, measurer, density) {
+            with(density) { measurer.measure(TALK_CHIP_LABEL, RmngType.LabelM, maxLines = 1).size.width.toDp() } + 18.dp + 6.dp + 28.dp <= maxWidth
+        }
+        Box(
+            Modifier
+                .sizeIn(minWidth = MIN_TOUCH, minHeight = MIN_TOUCH)
+                .clickable(interactionSource = press, indication = null, onClick = onTalk)
+                .semantics { contentDescription = "Talk it through" },
+            contentAlignment = Alignment.Center,
+        ) {
+            Row(
+                Modifier
+                    .heightIn(min = 34.dp)
+                    .graphicsLayer {
+                        scaleX = sink
+                        scaleY = sink
+                    }
+                    .ambientFill(RmngColors.Surface, RoundedCornerShape(50))
+                    .padding(horizontal = 14.dp, vertical = 7.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                val label: @Composable () -> Unit = { Text(TALK_CHIP_LABEL, style = RmngType.LabelM, color = RmngColors.OnSurface, maxLines = 1) }
+                if (withWave) {
+                    val wave: @Composable () -> Unit = { Icon(Icons.TalkLine, contentDescription = null, tint = RmngColors.OnSurface, modifier = Modifier.size(18.dp)) }
+                    if (pinch != null) PinchHint(pinch, size = androidx.wear.compose.material3.onehandedgesture.OneHandedGestureIndicatorSize.Small, tint = RmngColors.OnSurface) { wave() } else wave()
+                    Spacer(Modifier.width(6.dp))
+                    label()
+                } else {
+                    if (pinch != null) PinchHint(pinch, tint = RmngColors.OnSurface) { label() } else label()
+                }
+            }
+        }
+    }
+}
+
+private const val TALK_CHIP_LABEL = "Talk it through"

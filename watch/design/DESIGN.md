@@ -119,9 +119,12 @@ ambient.
    tap). Tool calls are compact one line chips with a tool glyph. A tool still in flight has a small
    spinning arc. When its result arrives the arc morphs into a check (or a red cross for an error
    result). Subagent records are indented with a hairline and the agent label.
-8. **Read aloud with highlight.** TextToSpeech with `UtteranceProgressListener.onRangeStart`: the
-   word being spoken is highlighted in the message (karaoke style, color fill sweeping through the
-   word). A small equalizer glyph in the corner animates while speaking. Tap anywhere to stop.
+8. **Read aloud with highlight.** Auto read aloud (a setting) reads new assistant text with
+   TextToSpeech and `UtteranceProgressListener.onRangeStart`: the word being spoken is
+   highlighted in the message (karaoke style, color fill sweeping through the word). While it
+   speaks, the Talk button on Speak's right shoulder shows the moving equalizer, and a tap on it
+   stops the reading. Tap anywhere else stops it too. Talk (element 17) took the slot of the
+   manual Read aloud button, and nothing is read aloud during a call.
 9. **Usage gauges.** Each account is a ring gauge (7 day) with a thinner inner ring (Fable). The
    rings sweep from 0 to their value on open with a stagger. A small tick on the ring marks the even
    pace point (`pacePct` in `frontend/app/lib/accountUsage.ts`). Over 90 percent the ring is rose,
@@ -164,7 +167,7 @@ ambient.
     clicks once, through the press of the button it presses, and the gesture library's own
     haptic stays silent. Haptics fire at the frame the visual event starts, not after it. The
     fleet haptics the ring does not play are the exception: they play as the stream delivers the
-    event, a moment before the screen changes.
+    event, a moment before the screen changes. A Talk call has its own set (element 17).
 12. **Empty, loading and error states** are designed, not blank: loading uses Material 3 Expressive
     shape-morphing loading indicators, an unreachable server shows the ring in dim grey with one
     line saying which path was tried (phone relay or Wi-Fi) and a Retry `EdgeButton`.
@@ -192,7 +195,12 @@ ambient.
       the round screen (its middle outside 15% to 85% of the height) is brought to the middle
       by the first pinch.
     - Clone: Sessions, while a session waits.
-    - Session: the newest message when scrolled up, then Speak. A waiting session takes none.
+    - Session: the newest message when scrolled up, then Speak. A waiting session's pinch starts
+      Talk, which sends nothing: the call only talks until the operator confirms an action. The
+      hint stands in for the wave on "Talk it through" when that chip is in view.
+    - Talk: Confirm on a proposal card, except during its countdown. Without a card, the pinch
+      stops Gemini while it talks and opens the mic. End never takes it. Confirm is the one
+      pinch that answers a session, because the card shows its exact action first.
     - Voice orb: Send now once words show, Try again after a miss. The Interrupt orb and an orb
       over a waiting session take none.
     - Desk remote: the clone's card, which opens the clone.
@@ -252,6 +260,43 @@ ambient.
     content crossfades. In ambient the card is an outline, the ring a thin line, and the crown
     and the double pinch do nothing.
 
+17. **Talk.** A voice call with Gemini about the open session (`ui/TalkScreen.kt`). Talk is
+    the `--surface` side button right of Speak, with a voice wave of five bars stroked 2. A
+    waiting session lowers that bar, so "Talk it through" follows its keys: a `--surface` pill
+    with the wave and `t-label-m` text. Where both do not fit, as on the 41 mm screen, the pill
+    drops the wave. A double pinch on a waiting session starts the call too.
+    The call covers the session in black:
+
+    - The session's state dot and title in `t-label-s` `--on-surface-var` at the status line's
+      place.
+    - The voice orb under it, 22 dp. It is `--mine` while the operator talks and follows the mic,
+      and grey (`--on-surface` light, `--idle`, `--surface` rim) while Gemini talks and follows
+      its voice. A 1.5 dp ring 7 dp outside it tells the link: a blue sweep while it connects,
+      an amber sweep while it reconnects or the link is slow, a still `--idle` line when live.
+    - Captions under the orb in `t-body-m`, centered: Gemini's words in `--on-surface`, the
+      operator's in `--mine-tx`, the words being heard at the end at 75%. The newest stay at
+      the bottom and older lines fade out at the top over 10 dp. The crown scrolls back.
+    - End, a rose (`--attn`) ExtraSmall edge button.
+    - A proposal rises from the bottom on `settle` as a `--surface-low` card with 28 dp top
+      corners, over the captions and End. It holds the exact action in `t-title-s` (up to three
+      lines), "Needs a tap" in `--wait-tx` above it for a destructive prompt, and two 48 dp
+      round buttons 14 dp apart: Cancel (`--surface`, a cross) and Confirm (`--mine`, a check).
+      During the countdown a 3 dp `--mine` ring on a `--track` circle fills around Confirm over
+      2 s, linear, and Undo (text) replaces Cancel.
+    - While Gemini talks, a tap anywhere stops it and opens the mic.
+    - A call that does not start shows the grey orb with a thin `--attn` ring, the reason's
+      title in `t-title-s` and its detail in `t-body-s` `--on-surface-var`, and "Try again"
+      (`--mine`) or "Close" (`--surface`) as the edge button.
+
+    In ambient the call goes on. The orb is an outline, the captions turn `--on-surface-var`,
+    End hides, and the card is an outline with its text and no buttons: nothing runs with the
+    screen dimmed, and the wake brings the buttons back.
+
+    Haptics: the soft tick when the call connects, the tick again when the mic opens after
+    Gemini spoke (so the operator knows when to talk without looking), the "needs you" double
+    click when a card appears, the confirm haptic when an action is delivered, the heavy click
+    when one is refused, fails or may not have gone out, and one low tick when the call ends.
+
 ### Ambient
 
 The app is always on: with the wrist down the watch keeps the open screen up, dimmed, and wakes
@@ -271,7 +316,7 @@ the 41 mm screen, as its question stands at the top.
   waiting halos, which also lose their glow and move 10 px in from the bezel. Status dots are
   1.5 dp rings, the loader and the voice orb outlines. The big numerals (the fleet count, the
   usage percentage) are 1.5 dp outlines, as the face draws its time.
-- What sits at the bezel hides: Speak with Interrupt and Read aloud, Esc, Retry, Refresh with
+- What sits at the bezel hides: Speak with Interrupt and Talk, Talk's End, Esc, Retry, Refresh with
   Open on phone, and the scroll indicators with the double pinch's scroll hint. The curved time
   keeps 10 px from the bezel. A screenshot fades out.
 - Dialogs step aside: Open on phone's and Show on desk's confirm. Each comes back on wake.

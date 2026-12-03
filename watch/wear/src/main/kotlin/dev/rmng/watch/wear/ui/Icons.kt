@@ -59,6 +59,12 @@ object Icons {
     /** Open on phone: an arrow going into a phone through its open side, stroked 2. */
     val Phone = stroke("Phone", "M8,7.5V5a2,2 0 0 1 2,-2h7a2,2 0 0 1 2,2v14a2,2 0 0 1 -2,2h-7a2,2 0 0 1 -2,-2v-2.5M3,12h9.5M9.5,9l3,3 -3,3", 2f)
 
+    /** Talk: five bars of a voice wave, stroked 2. */
+    val TalkLine = stroke("TalkLine", "M4,10v4M8,7v10M12,4v16M16,7v10M20,10v4", 2f)
+
+    /** Confirm on a Talk card: a check, stroked 2.5. */
+    val CheckLine = stroke("CheckLine", "M5,12.5l4.5,4.5L19,7.5", 2.5f)
+
     /** Session.dc.html's Interrupt: a rounded square. */
     val Halt = icon("Halt", "M9,6h6a3,3 0 0 1 3,3v6a3,3 0 0 1 -3,3h-6a3,3 0 0 1 -3,-3v-6a3,3 0 0 1 3,-3z")
 

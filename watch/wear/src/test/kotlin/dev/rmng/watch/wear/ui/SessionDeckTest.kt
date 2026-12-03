@@ -133,7 +133,7 @@ class SessionDeckTest {
                             SessionActions(
                                 send = { _, _ -> pressed += "${slot.sid} send"; null },
                                 key = { pressed += "${slot.sid} key $it" },
-                                readAloud = { pressed += "${slot.sid} read" },
+                                talk = { pressed += "${slot.sid} talk" },
                             ),
                             chrome = chrome,
                             transform = slot.transform,
@@ -365,7 +365,7 @@ class SessionDeckTest {
     @Test fun aTapDuringAGrowNeverReachesTheSessionLeft() {
         open(listOf(session("A"), session("B"), session("C")))
         tap("B")
-        val read = rule.onNode(hasContentDescription("Read aloud")).fetchSemanticsNode().boundsInRoot.center
+        val read = rule.onNode(hasContentDescription("Talk")).fetchSemanticsNode().boundsInRoot.center
         pullToNext()
         assertTrue(deck.growing != null)
         rule.onRoot().performTouchInput { click(read) }

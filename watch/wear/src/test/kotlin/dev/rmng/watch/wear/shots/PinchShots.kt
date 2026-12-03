@@ -8,6 +8,9 @@ import androidx.compose.ui.test.hasScrollAction
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.swipeDown
+import androidx.compose.ui.test.swipeUp
+import dev.rmng.watch.wear.ui.TalkActions
+import dev.rmng.watch.wear.ui.TalkView
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import dev.rmng.watch.shared.SessionEvent
 import dev.rmng.watch.shared.SessionStatus
@@ -152,5 +155,19 @@ class PinchShots {
         rule.runOnIdle { gestures.pinch() }
         rule.mainClock.advanceTimeBy(1_500)
         hint("pinch-sessions", "open Fix login redirect", 450, 700, 1100)
+    }
+
+    /** A waiting session: "Talk it through" under the keys, its wave giving way to the hand. */
+    @Test fun talkItThrough() {
+        show { Session(ui = SessionData.ui(SessionData.snapshot, SessionData.said, SessionData.waiting)) }
+        rule.onNode(hasScrollAction()).performTouchInput { swipeUp(durationMillis = 300) }
+        rule.mainClock.advanceTimeBy(1_500)
+        hint("pinch-talk", "talk it through", 450, 700)
+    }
+
+    /** A Talk proposal card: Confirm's check gives way to the hand. */
+    @Test fun talkConfirm() {
+        show { TalkView(TalkData.live.copy(card = TalkData.answer), TalkData.session, { 0f }, TalkActions()) }
+        hint("pinch-talk-confirm", "confirm", 450, 700)
     }
 }

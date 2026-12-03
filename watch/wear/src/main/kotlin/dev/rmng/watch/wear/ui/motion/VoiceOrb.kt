@@ -38,10 +38,17 @@ enum class OrbTint(
     val label: Color,
 ) {
     SPEAK(RmngColors.MineSoft, RmngColors.Mine, RmngColors.MineDeep, RmngColors.MineTx.copy(alpha = 0.5f), RmngColors.MineTx, RmngColors.OnSurfaceVar),
-    INTERRUPT(RmngColors.AttnTx, RmngColors.Attn, RmngColors.AttnDeep, RmngColors.AttnHi.copy(alpha = 0.5f), RmngColors.AttnTx, RmngColors.AttnTx);
+    INTERRUPT(RmngColors.AttnTx, RmngColors.Attn, RmngColors.AttnDeep, RmngColors.AttnHi.copy(alpha = 0.5f), RmngColors.AttnTx, RmngColors.AttnTx),
 
-    /** The light that turns inside the orb: `--mine-hi`, or rose-100 to interrupt. */
-    val sheen: Color get() = if (this == SPEAK) RmngColors.MineHi else RmngColors.OnAttnDeep
+    /** Gemini talking in a Talk call: neutral grey, since the words are not the operator's. */
+    GEMINI(RmngColors.OnSurface, RmngColors.Idle, RmngColors.Surface, RmngColors.OnSurfaceVar.copy(alpha = 0.5f), RmngColors.OnSurface, RmngColors.OnSurfaceVar);
+
+    /** The light that turns inside the orb: `--mine-hi`, rose-100 to interrupt, `--on-surface` for Gemini. */
+    val sheen: Color get() = when (this) {
+        SPEAK -> RmngColors.MineHi
+        INTERRUPT -> RmngColors.OnAttnDeep
+        GEMINI -> RmngColors.OnSurface
+    }
 }
 
 /** How the orb is listening. */
