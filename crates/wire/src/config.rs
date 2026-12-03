@@ -437,6 +437,215 @@ pub struct CodexConfig {
     pub auto_reset: bool,
 }
 
+/// Talk: real-time voice conversations with Gemini Live on Vertex AI from the watch
+/// (`POST /api/voice/session`). The Google Cloud credential is in [`VertexConfig`]. Nothing in
+/// this struct is secret, so it passes through the redacted view.
+///
+/// `PUT /api/config` keeps a stored string when it gets an empty one, so `liveModel`, `voice`
+/// and `languageCode` read `default` (and `languageCode` also `auto`) as unset. Those words are
+/// how Settings clears them.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export, export_to = "../../../frontend/app/lib/wire/")]
+pub struct VoiceConfig {
+    /// Off: `POST /api/voice/session` answers 409.
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+    /// The Vertex AI Live model id, such as `gemini-3.8-live`. Empty or `default`:
+    /// [`DEFAULT_LIVE_MODEL`]. A full `publishers/google/models/<id>` name reads as its id.
+    #[serde(default)]
+    pub live_model: String,
+    /// A preset voice name, such as `Kore`. Empty or `default` leaves the model's own voice.
+    #[serde(default)]
+    pub voice: String,
+    /// A BCP-47 code, such as `en-US`, for the spoken language. Empty or `auto` lets the model
+    /// choose.
+    #[serde(default)]
+    pub language_code: String,
+    /// On (the default): an action on a session whose permission prompt runs a clearly
+    /// destructive command (`rm`, `sudo`, a force push and the like) takes a tap or double
+    /// pinch on the watch, never a spoken yes. A spoken refusal still works. Off: a spoken yes
+    /// and the countdown run it, and Gemini names the danger before it asks.
+    #[serde(default = "default_true")]
+    pub tap_only_destructive: bool,
+    /// On: text Talk sends to a session or the host agent starts with "(spoken on the watch)",
+    /// so the agent reads odd words as misheard speech.
+    #[serde(default = "default_true")]
+    pub spoken_marker: bool,
+}
+
+/// The Vertex AI Live model Talk uses unless the config names another: Google's recommended,
+/// generally available Live model on Vertex AI (read 2026-12-03).
+pub const DEFAULT_LIVE_MODEL: &str = "gemini-3.8-live";
+
+fn default_true() -> bool {
+    true
+}
+
+impl Default for VoiceConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            live_model: String::new(),
+            voice: String::new(),
+            language_code: String::new(),
+            tap_only_destructive: true,
+            spoken_marker: true,
+        }
+    }
+}
+
+impl VoiceConfig {
+    /// The preset voice to ask for, or `None` for the model's own.
+    pub fn voice_name(&self) -> Option<&str> {
+        let v = self.voice.trim();
+        (!v.is_empty() && !v.eq_ignore_ascii_case("default")).then_some(v)
+    }
+
+    /// The language to ask for, or `None` to let the model choose.
+    pub fn language(&self) -> Option<&str> {
+        let v = self.language_code.trim();
+        (!v.is_empty() && !v.eq_ignore_ascii_case("auto")).then_some(v)
+    }
+
+    /// The model id to use: the configured one, else [`DEFAULT_LIVE_MODEL`].
+    pub fn model(&self) -> &str {
+        let m = self.live_model.trim();
+        let m = m.rsplit_once("/models/").map_or(m, |(_, id)| id);
+        let m = m.trim_start_matches("models/");
+        if m.is_empty() || m.eq_ignore_ascii_case("default") {
+            DEFAULT_LIVE_MODEL
+        } else {
+            m
+        }
+    }
+}
+
+/// The Google Cloud project Talk reaches Vertex AI through.
+///
+/// Vertex AI has no ephemeral tokens, and a Vertex AI API key never expires, so the server keeps
+/// a service account key and gives the watch only short-lived OAuth 2 access tokens made from
+/// it. The key is secret: the redacted view leaves it out and shows its account and project
+/// instead ([`VertexConfigRedacted`]). `PUT /api/config` keeps the stored key when it gets an
+/// empty string, and removes it when it gets `none`. `project` and `location` read `default`
+/// as unset.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct VertexConfig {
+    /// The service account key: the JSON file Google Cloud gives for a key, verbatim.
+    #[serde(default)]
+    pub service_account: String,
+    /// The project to bill. Empty or `default`: the key's own `project_id`.
+    #[serde(default)]
+    pub project: String,
+    /// The Vertex AI location, such as `us-central1`, or the multi-region `us` or `eu`. Empty
+    /// or `default`: [`DEFAULT_VERTEX_LOCATION`].
+    #[serde(default)]
+    pub location: String,
+}
+
+/// The location Talk uses unless the config names another. Gemini Live models run there.
+pub const DEFAULT_VERTEX_LOCATION: &str = "us-central1";
+
+/// The few fields of a service account key that the server reads.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct ServiceAccountKey {
+    #[serde(rename = "type", default)]
+    pub kind: String,
+    #[serde(default)]
+    pub project_id: String,
+    #[serde(default)]
+    pub private_key_id: String,
+    pub private_key: String,
+    pub client_email: String,
+    #[serde(default)]
+    pub token_uri: String,
+}
+
+fn unset(v: &str) -> Option<&str> {
+    let v = v.trim();
+    (!v.is_empty() && !v.eq_ignore_ascii_case("default")).then_some(v)
+}
+
+impl VertexConfig {
+    /// The stored key text, or `None` when none is set (empty, or the clearing word `none`).
+    pub fn key_text(&self) -> Option<&str> {
+        let v = self.service_account.trim();
+        (!v.is_empty() && !v.eq_ignore_ascii_case("none")).then_some(v)
+    }
+
+    /// The parsed key. `None` when none is set, `Some(Err)` when it does not parse.
+    pub fn key(&self) -> Option<Result<ServiceAccountKey, String>> {
+        self.key_text().map(parse_service_account)
+    }
+
+    /// The project: the configured one, else the key's.
+    pub fn project_for(&self, key: &ServiceAccountKey) -> String {
+        unset(&self.project)
+            .unwrap_or(key.project_id.trim())
+            .to_string()
+    }
+
+    /// The location: the configured one, else [`DEFAULT_VERTEX_LOCATION`].
+    pub fn location(&self) -> &str {
+        unset(&self.location).unwrap_or(DEFAULT_VERTEX_LOCATION)
+    }
+
+    /// The redacted view: the key's account and project in place of the key.
+    pub fn redacted(&self) -> VertexConfigRedacted {
+        let key = self.key().and_then(Result::ok);
+        VertexConfigRedacted {
+            service_account: String::new(),
+            service_account_email: key
+                .as_ref()
+                .map(|k| k.client_email.clone())
+                .unwrap_or_default(),
+            service_account_project: key.map(|k| k.project_id).unwrap_or_default(),
+            service_account_set: self.key_text().is_some(),
+            project: self.project.clone(),
+            location: self.location.clone(),
+        }
+    }
+}
+
+/// A service account key's text as the server reads it. Errors name what is wrong in words an
+/// operator can act on, and never quote the key.
+pub fn parse_service_account(text: &str) -> Result<ServiceAccountKey, String> {
+    let k: ServiceAccountKey = serde_json::from_str(text.trim()).map_err(|_| {
+        "the service account key is not a Google Cloud JSON key file \
+         (it needs client_email and private_key)"
+            .to_string()
+    })?;
+    if !k.kind.is_empty() && k.kind != "service_account" {
+        return Err(format!(
+            "the key file is of type '{}', not 'service_account'",
+            k.kind
+        ));
+    }
+    if k.client_email.trim().is_empty() || !k.private_key.contains("PRIVATE KEY") {
+        return Err("the service account key has no client_email or private_key".to_string());
+    }
+    Ok(k)
+}
+
+/// [`VertexConfig`] as `GET /api/config` shows it: no key, only what it names.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export, export_to = "../../../frontend/app/lib/wire/")]
+pub struct VertexConfigRedacted {
+    /// Always empty: the key is write-only. Settings sends a new key here, `none` to remove the
+    /// stored one, and an empty string to keep it.
+    pub service_account: String,
+    /// The stored key's `client_email`. Empty when none is set or it does not parse.
+    pub service_account_email: String,
+    /// The stored key's `project_id`.
+    pub service_account_project: String,
+    /// A key is stored, whether it parses or not.
+    pub service_account_set: bool,
+    pub project: String,
+    pub location: String,
+}
+
 /// The chat panel's assistant: a pi-web server that RMNG talks to over its HTTP API. Each clone
 /// gets one chat there, created on its first message. Both fields are plain addresses, so they
 /// pass through redaction verbatim. An empty `url` means no assistant: the chat panel refuses to
@@ -507,6 +716,12 @@ pub struct AppConfig {
     /// The chat panel's assistant (pi-web) and this server's address as it sees it.
     #[serde(default)]
     pub assistant: AssistantConfig,
+    /// Talk on the watch: the Live model, its voice and language.
+    #[serde(default)]
+    pub voice: VoiceConfig,
+    /// The Google Cloud project and service account Talk reaches Vertex AI with.
+    #[serde(default)]
+    pub vertex: VertexConfig,
 }
 
 impl Default for AppConfig {
@@ -523,6 +738,8 @@ impl Default for AppConfig {
             global_prompt: default_global_prompt(),
             judge: JudgeConfig::default(),
             assistant: AssistantConfig::default(),
+            voice: VoiceConfig::default(),
+            vertex: VertexConfig::default(),
         }
     }
 }
@@ -556,6 +773,8 @@ impl AppConfig {
             global_prompt: self.global_prompt.clone(),
             judge: self.judge.clone(),
             assistant: self.assistant.clone(),
+            voice: self.voice.clone(),
+            vertex: self.vertex.redacted(),
         }
     }
 }
@@ -565,9 +784,10 @@ impl AppConfig {
 /// those keys the redaction is a direction rather than a mask, and `PUT /api/config` takes
 /// each one as write-only. Powers the Settings UI.
 ///
-/// Nothing in it is withheld. Every credential the server holds is either a preset's Linear
-/// key, which the browser needs, or an account token that lives in its own store rather than
-/// in the config.
+/// One thing is withheld: the Vertex AI service account key, which only the server uses
+/// ([`VertexConfigRedacted`]). Every other credential the server holds is either a preset's
+/// Linear key, which the browser needs, the judge's Gemini key, or an account token that lives
+/// in its own store rather than in the config.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 #[ts(export, export_to = "../../../frontend/app/lib/wire/")]
@@ -584,6 +804,9 @@ pub struct AppConfigRedacted {
     /// Which GPT the stuck detector asks, and which Codex account pays for it.
     pub judge: JudgeConfig,
     pub assistant: AssistantConfig,
+    pub voice: VoiceConfig,
+    /// The service account key is left out: only its account and project show.
+    pub vertex: VertexConfigRedacted,
 }
 
 /// Response body for `PUT /api/config`: the redacted config after the merge.
@@ -823,6 +1046,125 @@ mod tests {
             v.get("geminiKey").is_some(),
             "round-trips as camelCase: {v}"
         );
+    }
+
+    /// A config written before Talk existed reads the defaults, and the clearing words read
+    /// as unset in any case.
+    #[test]
+    fn the_voice_block_defaults_and_reads_its_clearing_words() {
+        let c: AppConfig = serde_json::from_str("{}").unwrap();
+        assert!(c.voice.enabled);
+        assert_eq!(c.voice.model(), DEFAULT_LIVE_MODEL);
+        assert_eq!(c.voice.voice_name(), None);
+        assert_eq!(c.voice.language(), None);
+
+        let v = VoiceConfig {
+            enabled: false,
+            live_model: "models/gemini-live-2.5-flash-native-audio".into(),
+            voice: "Default".into(),
+            language_code: "AUTO".into(),
+            ..VoiceConfig::default()
+        };
+        assert_eq!(v.model(), "gemini-live-2.5-flash-native-audio");
+        assert_eq!(v.voice_name(), None);
+        assert_eq!(v.language(), None);
+        let v = VoiceConfig {
+            voice: " Kore ".into(),
+            language_code: "en-US".into(),
+            live_model: "projects/p/locations/us-central1/publishers/google/models/m1".into(),
+            ..VoiceConfig::default()
+        };
+        assert_eq!(v.voice_name(), Some("Kore"));
+        assert_eq!(v.language(), Some("en-US"));
+        assert_eq!(v.model(), "m1");
+        for clear in ["", " DEFAULT "] {
+            let v = VoiceConfig {
+                live_model: clear.into(),
+                ..VoiceConfig::default()
+            };
+            assert_eq!(v.model(), DEFAULT_LIVE_MODEL);
+        }
+
+        // A config saved before Talk moved to Vertex AI still loads with its model kept.
+        let old: AppConfig = serde_json::from_str(
+            r#"{"voice":{"enabled":true,"liveModel":"gemini-4-live","voice":"","languageCode":"",
+            "tapOnlyDestructive":true,"spokenMarker":true}}"#,
+        )
+        .unwrap();
+        assert_eq!(old.voice.model(), "gemini-4-live");
+        assert_eq!(old.vertex, VertexConfig::default());
+
+        let r = AppConfig::default().redacted();
+        assert_eq!(
+            serde_json::to_value(&r.voice).unwrap(),
+            serde_json::json!({
+                "enabled": true, "liveModel": "", "voice": "", "languageCode": "",
+                "tapOnlyDestructive": true, "spokenMarker": true
+            })
+        );
+    }
+
+    const KEY: &str = r#"{"type":"service_account","project_id":"proj-1","private_key_id":"k1",
+        "private_key":"-----BEGIN PRIVATE KEY-----\nSECRET\n-----END PRIVATE KEY-----\n",
+        "client_email":"talk@proj-1.iam.gserviceaccount.com",
+        "token_uri":"https://oauth2.googleapis.com/token"}"#;
+
+    /// The key never reaches the browser: the redacted view names its account and project.
+    #[test]
+    fn the_service_account_key_is_redacted() {
+        let c = AppConfig {
+            vertex: VertexConfig {
+                service_account: KEY.into(),
+                project: String::new(),
+                location: "europe-west4".into(),
+            },
+            ..Default::default()
+        };
+        let r = c.redacted();
+        let v = serde_json::to_value(&r).unwrap();
+        assert!(!v.to_string().contains("SECRET"), "{v}");
+        assert_eq!(
+            v["vertex"],
+            serde_json::json!({
+                "serviceAccount": "", "serviceAccountEmail": "talk@proj-1.iam.gserviceaccount.com",
+                "serviceAccountProject": "proj-1", "serviceAccountSet": true,
+                "project": "", "location": "europe-west4"
+            })
+        );
+        let key = c.vertex.key().unwrap().unwrap();
+        assert_eq!(c.vertex.project_for(&key), "proj-1");
+        assert_eq!(c.vertex.location(), "europe-west4");
+        let other = VertexConfig {
+            project: "billing-2".into(),
+            location: "default".into(),
+            ..c.vertex.clone()
+        };
+        assert_eq!(other.project_for(&key), "billing-2");
+        assert_eq!(other.location(), DEFAULT_VERTEX_LOCATION);
+        // An unparsable key still reads as set, so Settings can say it is broken.
+        let bad = VertexConfig {
+            service_account: "AQ.Ab8-not-json".into(),
+            ..Default::default()
+        };
+        assert!(bad.key().unwrap().is_err());
+        assert!(bad.redacted().service_account_set);
+        assert!(!bad.redacted().service_account_email.contains("AQ"));
+        // `none` removes it.
+        let gone = VertexConfig {
+            service_account: " None ".into(),
+            ..Default::default()
+        };
+        assert!(gone.key().is_none());
+        assert!(!gone.redacted().service_account_set);
+    }
+
+    #[test]
+    fn a_key_file_of_another_kind_is_refused_without_quoting_it() {
+        let err =
+            parse_service_account(&KEY.replace("service_account", "authorized_user")).unwrap_err();
+        assert!(err.contains("authorized_user"), "{err}");
+        let err = parse_service_account("AQ.Ab8SECRET").unwrap_err();
+        assert!(!err.contains("SECRET"), "{err}");
     }
 
     #[test]

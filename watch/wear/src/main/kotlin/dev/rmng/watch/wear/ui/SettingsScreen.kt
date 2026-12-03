@@ -34,7 +34,7 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.launch
 
 @Composable
-fun SettingsScreen(onReplies: () -> Unit) {
+fun SettingsScreen(onReplies: () -> Unit, onVoiceTest: () -> Unit = {}) {
     val graph = LocalContext.current.graph
     val prefs by graph.prefs.collectAsStateWithLifecycle()
     val serverUrl by graph.serverConfig.serverUrl.collectAsStateWithLifecycle(null)
@@ -165,6 +165,17 @@ fun SettingsScreen(onReplies: () -> Unit) {
             )
         }
         faceItems(faceState, spec, onFace)
+        item {
+            Button(
+                onClick = onVoiceTest,
+                modifier = Modifier.listItem(this, spec),
+                colors = ButtonDefaults.outlinedButtonColors(),
+                border = ButtonDefaults.outlinedButtonBorder(enabled = true),
+                transformation = surface(spec),
+                label = { Text("Voice test") },
+                secondaryLabel = { Text("Measures Talk on this watch", maxLines = 2) },
+            )
+        }
     }
 }
 

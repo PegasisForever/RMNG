@@ -37,6 +37,8 @@ const meta = {
     onRestartServer: fn(),
     judgeTestMessage: null,
     onTestJudge: fn(),
+    voiceTestMessage: null,
+    onTestVoice: fn(),
     boardColumns: makeBoardColumns(),
     boardColumnCounts: { todo: 2, doing: 2, blocked: 1, archived: 0 },
     onAddBoardColumn: fn(),

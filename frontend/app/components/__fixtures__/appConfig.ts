@@ -43,6 +43,38 @@ export function makeAppConfig(
       "# Working in this clone\n\n(sample shared operating memory)\n",
     judge: { provider: "codex", geminiKey: "" },
     assistant: { url: "http://10.0.0.12:9999", serverUrl: "http://10.0.0.129:9000" },
+    voice: {
+      enabled: true,
+      liveModel: "",
+      voice: "",
+      languageCode: "",
+      tapOnlyDestructive: true,
+      spokenMarker: true,
+    },
+    vertex: {
+      serviceAccount: "",
+      serviceAccountEmail: "",
+      serviceAccountProject: "",
+      serviceAccountSet: false,
+      project: "",
+      location: "",
+    },
+    ...overrides,
+  };
+}
+
+/** Talk with a service account key stored: the server names the key's account and project,
+ *  never the key itself. Pass to `makeAppConfig` as `{ vertex: makeVertexWithKey() }`. */
+export function makeVertexWithKey(
+  overrides: Partial<AppConfigRedacted["vertex"]> = {},
+): AppConfigRedacted["vertex"] {
+  return {
+    serviceAccount: "",
+    serviceAccountEmail: "rmng-talk@rmng-demo.iam.gserviceaccount.com",
+    serviceAccountProject: "rmng-demo",
+    serviceAccountSet: true,
+    project: "",
+    location: "europe-west4",
     ...overrides,
   };
 }

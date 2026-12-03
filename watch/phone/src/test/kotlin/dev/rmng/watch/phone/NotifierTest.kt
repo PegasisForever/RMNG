@@ -69,12 +69,12 @@ class NotifierTest {
     }
 
     @Test
-    fun theFirstReplyChoiceMarksSeen() {
+    fun theFirstReplyChoiceShowsOnDeskThenMarkSeen() {
         notifier.postAttention(AttentionEvent("pega-we-150", "Add retry to the invoice webhook", lastSaid = "Shall I open the PR?"), null, Agent.CLAUDE)
         val reply = NotificationCompat.getAction(posted("pega-we-150"), 0)!!
         val input = reply.remoteInputs!!.single()
         assertEquals(Notifier.KEY_REPLY, input.resultKey)
-        assertEquals(listOf("Mark seen", "continue", "yes", "stop"), input.choices!!.map { it.toString() })
+        assertEquals(listOf("Show on desk", "Mark seen", "continue", "yes", "stop"), input.choices!!.map { it.toString() })
         assertTrue("your own words too", input.allowFreeFormInput)
         assertEquals(ActionReceiver.ACTION_REPLY, shadowOf(reply.actionIntent).savedIntent.action)
     }
@@ -91,7 +91,7 @@ class NotifierTest {
 
         val reply = watch.actions[0]
         assertTrue(NotificationCompat.Action.WearableExtender(reply).hintDisplayActionInline)
-        assertEquals(listOf("Mark seen", "continue", "yes", "stop"), reply.remoteInputs!!.single().choices!!.map { it.toString() })
+        assertEquals(listOf("Show on desk", "Mark seen", "continue", "yes", "stop"), reply.remoteInputs!!.single().choices!!.map { it.toString() })
 
         // None opens anything on the phone, so the watch shows no "open on phone" step.
         assertEquals(listOf(false, false, false, false), watch.actions.map { it.showsUserInterface })

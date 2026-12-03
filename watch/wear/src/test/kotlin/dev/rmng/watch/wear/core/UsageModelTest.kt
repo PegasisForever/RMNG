@@ -20,6 +20,14 @@ class UsageModelTest {
         assertNull(UsageModel.pacePct("soon", UsageModel.WEEK_MS, now))
     }
 
+    @Test fun theOtherAccountsGoByUseHighestFirst() {
+        val d7 = listOf(74.0, 93.0, null, 12.0, 93.0, 41.0)
+        // The selected one (0) is left out, the tie keeps its order, no reading goes last.
+        assertEquals(listOf(1, 4, 5, 3, 2), UsageModel.othersByUse(d7, selected = 0))
+        assertEquals(listOf(4, 0, 5, 3, 2), UsageModel.othersByUse(d7, selected = 1))
+        assertEquals(emptyList<Int>(), UsageModel.othersByUse(listOf(50.0), selected = 0))
+    }
+
     @Test fun levels() {
         assertEquals(UsageLevel.OK, UsageModel.level(69.9))
         assertEquals(UsageLevel.HIGH, UsageModel.level(70.0))

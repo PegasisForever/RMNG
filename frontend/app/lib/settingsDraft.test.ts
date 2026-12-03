@@ -40,6 +40,22 @@ function config(overrides: Partial<AppConfigRedacted> = {}): AppConfigRedacted {
     globalPrompt: "prompt",
     judge: { provider: "codex", geminiKey: "" },
     assistant: { url: "", serverUrl: "" },
+    voice: {
+      enabled: true,
+      liveModel: "",
+      voice: "",
+      languageCode: "",
+      tapOnlyDestructive: true,
+      spokenMarker: true,
+    },
+    vertex: {
+      serviceAccount: "",
+      serviceAccountEmail: "",
+      serviceAccountProject: "",
+      serviceAccountSet: false,
+      project: "",
+      location: "",
+    },
     ...overrides,
   };
 }
@@ -63,6 +79,15 @@ type Patch = {
   }[];
   judge: { provider: string; geminiKey: string };
   assistant: { url: string; serverUrl: string };
+  voice: {
+    enabled: boolean;
+    liveModel: string;
+    voice: string;
+    languageCode: string;
+    tapOnlyDestructive: boolean;
+    spokenMarker: boolean;
+  };
+  vertex: { serviceAccount: string; project: string; location: string };
 };
 
 const patch = (draft: ReturnType<typeof settingsDraftFrom>) =>
@@ -267,6 +292,130 @@ test("the judge key round-trips verbatim like a Linear key", () => {
   );
   expect(withKey.judge.provider).toBe("gemini");
   expect(patch(withKey).judge.geminiKey).toBe("K");
+});
+
+test("Talk's settings round-trip, and a cleared voice or language goes out as its clearing word", () => {
+  const seeded = settingsDraftFrom(
+    config({
+      voice: {
+        enabled: false,
+        liveModel: "gemini-3.8-live",
+        voice: "Kore",
+        languageCode: "en-US",
+        tapOnlyDestructive: false,
+        spokenMarker: false,
+      },
+    }),
+  );
+  expect(patch(seeded).voice).toEqual({
+    enabled: false,
+    liveModel: "gemini-3.8-live",
+    voice: "Kore",
+    languageCode: "en-US",
+    tapOnlyDestructive: false,
+    spokenMarker: false,
+  });
+
+  // The server stores the clearing words. The form shows them as blank.
+  const stored = settingsDraftFrom(
+    config({ voice: { ...config().voice, voice: "default", languageCode: "AUTO" } }),
+  );
+  expect(stored.voice.voice).toBe("");
+  expect(stored.voice.languageCode).toBe("");
+
+  const cleared = { ...seeded, voice: { ...seeded.voice, voice: " ", languageCode: "" } };
+  expect(patch(cleared).voice.voice).toBe("default");
+  expect(patch(cleared).voice.languageCode).toBe("auto");
+
+  // A cleared model goes out as its clearing word too, and a stored one reads as blank.
+  const noModel = { ...seeded, voice: { ...seeded.voice, liveModel: "  " } };
+  expect(patch(noModel).voice.liveModel).toBe("default");
+  expect(
+    settingsDraftFrom(config({ voice: { ...config().voice, liveModel: "Default" } })).voice.liveModel,
+  ).toBe("");
+
+  // An older server sends no voice block: Talk's defaults.
+  const old = settingsDraftFrom(config({ voice: undefined as unknown as AppConfigRedacted["voice"] }));
+  expect(old.voice).toEqual({
+    enabled: true,
+    liveModel: "",
+    voice: "",
+    languageCode: "",
+    tapOnlyDestructive: true,
+    spokenMarker: true,
+  });
+});
+
+const withKey = (over: Partial<AppConfigRedacted["vertex"]> = {}) =>
+  config({
+    vertex: {
+      serviceAccount: "",
+      serviceAccountEmail: "talk@demo.iam.gserviceaccount.com",
+      serviceAccountProject: "demo",
+      serviceAccountSet: true,
+      project: "other",
+      location: "europe-west4",
+      ...over,
+    },
+  });
+
+test("the Vertex AI key is write-only: the form starts blank and a save keeps the stored key", () => {
+  // Even if a server sent the key, the form would not show it or send it back.
+  const draft = settingsDraftFrom(withKey({ serviceAccount: "{\"private_key\":\"x\"}" }));
+  expect(draft.vertex).toEqual({
+    serviceAccount: "",
+    removeKey: false,
+    keySet: true,
+    keyEmail: "talk@demo.iam.gserviceaccount.com",
+    keyProject: "demo",
+    project: "other",
+    location: "europe-west4",
+  });
+  expect(patch(draft).vertex).toEqual({
+    serviceAccount: "",
+    project: "other",
+    location: "europe-west4",
+  });
+});
+
+test("a pasted Vertex AI key is sent, and Remove sends the removal word", () => {
+  const draft = settingsDraftFrom(withKey());
+  const pasted = { ...draft, vertex: { ...draft.vertex, serviceAccount: '  {"type":"service_account"}\n' } };
+  expect(patch(pasted).vertex.serviceAccount).toBe('{"type":"service_account"}');
+
+  const removed = { ...draft, vertex: { ...draft.vertex, removeKey: true } };
+  expect(patch(removed).vertex.serviceAccount).toBe("none");
+
+  // A key pasted after Remove replaces the stored one instead.
+  const both = { ...pasted, vertex: { ...pasted.vertex, removeKey: true } };
+  expect(patch(both).vertex.serviceAccount).toBe('{"type":"service_account"}');
+});
+
+test("a cleared Vertex AI project or location goes out as the clearing word", () => {
+  const draft = settingsDraftFrom(withKey());
+  const cleared = { ...draft, vertex: { ...draft.vertex, project: " ", location: "" } };
+  expect(patch(cleared).vertex).toEqual({
+    serviceAccount: "",
+    project: "default",
+    location: "default",
+  });
+  // The server stores the clearing word. The form shows it as blank.
+  const stored = settingsDraftFrom(withKey({ project: "default", location: "DEFAULT" }));
+  expect(stored.vertex.project).toBe("");
+  expect(stored.vertex.location).toBe("");
+});
+
+test("an older server with no vertex block reads as no key", () => {
+  const old = settingsDraftFrom(config({ vertex: undefined as unknown as AppConfigRedacted["vertex"] }));
+  expect(old.vertex).toEqual({
+    serviceAccount: "",
+    removeKey: false,
+    keySet: false,
+    keyEmail: "",
+    keyProject: "",
+    project: "",
+    location: "",
+  });
 });
 
 test("the assistant addresses round-trip, trimmed", () => {

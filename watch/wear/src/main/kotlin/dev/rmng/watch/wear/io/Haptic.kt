@@ -43,6 +43,15 @@ enum class Haptic(val design: HapticDesign) {
             listOf(Pulse(Primitive.TICK, 0.3f), Pulse(Primitive.TICK, 0.55f, 50), Pulse(Primitive.CLICK, 0.9f, 50)),
         ),
     ),
+
+    /** A Talk call ended: one low tick, the same feel as a run start. */
+    CALL_ENDED(
+        HapticDesign(
+            Predefined.TICK,
+            listOf(Pulse(Primitive.LOW_TICK, 0.7f)),
+            listOf(Pulse(Primitive.TICK, 0.4f)),
+        ),
+    ),
 }
 
 /** A composition primitive (VibrationEffect.Composition). [id] is the platform's constant. */

@@ -11,6 +11,7 @@ import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.wear.compose.foundation.lazy.rememberTransformingLazyColumnState
 import dev.rmng.watch.wear.ui.ScreenshotView
 import dev.rmng.watch.wear.ui.ShotUi
 import dev.rmng.watch.wear.ui.UsageView
@@ -51,6 +52,35 @@ class UsageShotShots {
     @Test fun usageSmall() {
         rule.setContent { Watch { UsageView(ShotData.accounts, now) } }
         rule.frames("usage-small", 1800)
+    }
+
+    /** Twelve accounts: the selected one's gauges, then the other eleven by 7 day use. */
+    @Test fun usageWithManyAccounts() {
+        rule.setContent { Watch { UsageView(ShotData.manyAccounts, now) } }
+        rule.frames("usage-many", 1800)
+    }
+
+    /** Scrolled to the rows: the first ones under the center, and the end of the list. */
+    @Test fun usageRows() {
+        rule.setContent { Watch { UsageView(ShotData.manyAccounts, now, rememberTransformingLazyColumnState(initialAnchorItemIndex = 4)) } }
+        rule.frames("usage-many-rows", 1800)
+    }
+
+    @Test fun usageRowsEnd() {
+        rule.setContent { Watch { UsageView(ShotData.manyAccounts, now, rememberTransformingLazyColumnState(initialAnchorItemIndex = 12)) } }
+        rule.frames("usage-many-end", 1800)
+    }
+
+    @Config(qualifiers = Screens.SMALL)
+    @Test fun usageWithManyAccountsSmall() {
+        rule.setContent { Watch { UsageView(ShotData.manyAccounts, now) } }
+        rule.frames("usage-many-small", 1800)
+    }
+
+    @Config(qualifiers = Screens.SMALL)
+    @Test fun usageRowsSmall() {
+        rule.setContent { Watch { UsageView(ShotData.manyAccounts, now, rememberTransformingLazyColumnState(initialAnchorItemIndex = 4)) } }
+        rule.frames("usage-many-rows-small", 1800)
     }
 
     @Test fun screenshotBlursUp() {

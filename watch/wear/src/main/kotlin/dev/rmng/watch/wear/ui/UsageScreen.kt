@@ -9,14 +9,22 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Canvas
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.unit.IntOffset
 import androidx.wear.compose.foundation.lazy.TransformingLazyColumn
+import androidx.wear.compose.foundation.lazy.TransformingLazyColumnItemScope
+import androidx.wear.compose.foundation.lazy.itemsIndexed
+import androidx.wear.compose.material3.Button
+import androidx.wear.compose.material3.SurfaceTransformation
+import androidx.wear.compose.material3.lazy.TransformationSpec
+import dev.rmng.watch.wear.ui.motion.AmbientColorPainter
+import dev.rmng.watch.wear.ui.motion.border
 import androidx.wear.compose.foundation.lazy.TransformingLazyColumnState
 import androidx.wear.compose.foundation.lazy.rememberTransformingLazyColumnState
 import androidx.wear.compose.material3.lazy.rememberTransformationSpec
@@ -48,7 +56,10 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.layout.AlignmentLine
 import androidx.compose.ui.layout.FirstBaseline
@@ -97,9 +108,11 @@ fun UsageScreen() {
 /**
  * Usage.dc.html: the selected account as the bezel gauges (its 7 day window as the full-screen
  * ring, its Fable or 5 hour window as the ring inside it, a tick at the even pace point), its
- * numbers in the middle, and the other accounts as small gauges under them, one scroll down. The
- * rings sweep from 0 on open with a stagger. A tap on a small gauge selects that account. Null
- * [accounts]: no summary yet.
+ * numbers in the middle, and every other account under them as a row, by 7 day use, highest
+ * first ([UsageModel.othersByUse]). A row has a small gauge of both windows, the account's
+ * label and 7 day percentage, and its reset time. The crown scrolls the rows with a tick per
+ * row. The rings sweep from 0 on open with a stagger. A tap on a row selects that account and
+ * scrolls back to the top. Null [accounts]: no summary yet.
  */
 @Composable
 fun UsageView(accounts: List<AccountRow>?, now: Long, state: TransformingLazyColumnState = rememberTransformingLazyColumnState()) {
@@ -148,9 +161,12 @@ fun UsageView(accounts: List<AccountRow>?, now: Long, state: TransformingLazyCol
                 else -> {
                     val big = list[selected]
                     BezelGauges(big.d7, inner(big), UsageModel.pacePct(big.d7ResetsAt, UsageModel.WEEK_MS, now), appearDelay = 0, rings = rings)
-                    val others = list.indices.filter { it != selected }.take(MAX_MINIS)
+                    val others = remember(list, selected) { UsageModel.othersByUse(list.map { it.d7 }, selected) }
                     // The list scrolls in a lens inside the inner ring.
                     val clear = radius - rings.lensInset
+                    // The rows span the lens at the middle of the screen. Their rounded ends keep
+                    // their ink inside it.
+                    val rowInset = (radius - clear).coerceAtLeast(0.dp)
                     val crown = rememberCardCrown(state)
                     TransformingLazyColumn(
                         state = state,
@@ -184,18 +200,33 @@ fun UsageView(accounts: List<AccountRow>?, now: Long, state: TransformingLazyCol
                         }
                         if (others.isNotEmpty()) {
                             item(key = "others") {
-                                Row(
-                                    Modifier.transformedHeight(this, spec).contentMorph(this, spec).fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.spacedBy(16.dp, Alignment.CenterHorizontally),
-                                ) {
-                                    others.forEachIndexed { slot, i ->
-                                        Mini(list[i], slot, timeline, onClick = {
-                                            haptics.play(Haptic.TICK)
-                                            selected = i
-                                            scope.launch { if (motion.reduced) state.scrollToItem(0) else state.animateScrollToItem(0) }
-                                        })
-                                    }
-                                }
+                                Text(
+                                    "Other accounts",
+                                    style = RmngType.LabelS,
+                                    color = RmngColors.OnSurfaceVar,
+                                    textAlign = TextAlign.Center,
+                                    modifier = Modifier.transformedHeight(this, spec).contentMorph(this, spec).fillMaxWidth().lineBox(RmngType.LabelS).entrance(timeline, motion, 4),
+                                )
+                            }
+                            itemsIndexed(others, key = { _, i -> "a:" + list[i].id }) { slot, i ->
+                                AccountItem(
+                                    a = list[i],
+                                    slot = slot,
+                                    now = now,
+                                    timeline = timeline,
+                                    spec = spec,
+                                    compact = rings == Rings.Small,
+                                    modifier = Modifier
+                                        .animateItem(fadeInSpec = motion.enter(Motion.MEDIUM_MS), placementSpec = motion.settle(IntOffset(1, 1)), fadeOutSpec = motion.exit(Motion.SHORT_MS))
+                                        .transformedHeight(this, spec)
+                                        .padding(horizontal = rowInset)
+                                        .fillMaxWidth(),
+                                    onClick = {
+                                        haptics.play(Haptic.TICK)
+                                        selected = i
+                                        scope.launch { if (motion.reduced) state.scrollToItem(0) else state.animateScrollToItem(0) }
+                                    },
+                                )
                             }
                         }
                     }
@@ -263,21 +294,79 @@ private fun Center(a: AccountRow, now: Long, compact: Boolean) {
     }
 }
 
+/**
+ * One of the other accounts: a small gauge of its 7 day window with its inner window inside, its
+ * label and 7 day percentage in the level's color, and its reset time. [compact] (the 41 mm
+ * screen) moves the percentage to the second line. A `--surface-low` card, an outline in
+ * ambient.
+ */
 @Composable
-private fun Mini(a: AccountRow, slot: Int, timeline: Animatable<Float, *>, onClick: () -> Unit) {
+private fun TransformingLazyColumnItemScope.AccountItem(
+    a: AccountRow,
+    slot: Int,
+    now: Long,
+    timeline: Animatable<Float, *>,
+    spec: TransformationSpec,
+    compact: Boolean,
+    modifier: Modifier,
+    onClick: () -> Unit,
+) {
     val motion = LocalMotion.current
-    Column(
-        horizontalAlignment = Alignment.CenterHorizontally,
-        modifier = Modifier
-            .entrance(timeline, motion, 4 + slot * 3)
-            .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null, onClick = onClick)
-            .semantics { contentDescription = "${a.label}: ${a.d7?.roundToInt() ?: 0} percent" },
+    val ambient = LocalAmbient.current
+    val pct = a.d7?.roundToInt()
+    val innerPct = inner(a)
+    // Rows past the first screen sweep in as soon as they scroll into view.
+    val stagger = slot.coerceAtMost(MAX_STAGGERED)
+    Button(
+        onClick = onClick,
+        containerPainter = remember(ambient) { AmbientColorPainter(RmngColors.SurfaceLow, ambient) },
+        border = ambient.border(RmngColors.SurfaceLow),
+        shape = RoundedCornerShape(ROW_CORNER),
+        contentPadding = PaddingValues(start = 8.dp, end = 12.dp, top = 6.dp, bottom = 6.dp),
+        transformation = SurfaceTransformation(spec),
+        modifier = modifier
+            .entrance(timeline, motion, 5 + stagger)
+            .semantics { contentDescription = "${a.label.ifBlank { a.id }}: ${pct ?: 0} percent" },
     ) {
-        Box(Modifier.size(MINI), contentAlignment = Alignment.Center) {
-            Gauge(a.d7, MINI_STROKE, appearDelay = 260 + slot * 90, modifier = Modifier.size(MINI))
+        Box(Modifier.size(ROW_GAUGE).align(Alignment.CenterVertically), contentAlignment = Alignment.Center) {
+            // The card is `--surface-low`, so the tracks are a step lighter.
+            Gauge(a.d7, ROW_GAUGE_STROKE, appearDelay = 260 + stagger * 90, modifier = Modifier.size(ROW_GAUGE), track = RmngColors.Surface)
+            if (innerPct != null) {
+                val innerSize = ROW_GAUGE - (ROW_GAUGE_STROKE + ROW_GAUGE_GAP) * 2
+                Gauge(innerPct, ROW_INNER_STROKE, appearDelay = 380 + stagger * 90, modifier = Modifier.size(innerSize), track = RmngColors.Surface)
+            }
         }
-        Spacer(Modifier.height(6.dp))
-        Text(a.label.ifBlank { a.id }, style = RmngType.LabelS, color = RmngColors.OnSurfaceVar, maxLines = 1)
+        Spacer(Modifier.width(6.dp))
+        Column(Modifier.weight(1f).align(Alignment.CenterVertically)) {
+            val resets = UsageModel.resetsShort(now, a.d7ResetsAt)
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    a.label.ifBlank { a.id },
+                    style = RmngType.TitleS,
+                    color = RmngColors.OnSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false),
+                )
+                if (pct != null && !compact) {
+                    Spacer(Modifier.width(4.dp))
+                    Text("$pct%", style = RmngType.TitleS, color = levelText(a.d7), maxLines = 1)
+                }
+            }
+            // The 41 mm row is too narrow for the label and the percentage on one line: the
+            // percentage leads the second line there, before the reset time without "resets".
+            val second = buildAnnotatedString {
+                if (compact && pct != null) {
+                    withStyle(SpanStyle(color = levelText(a.d7))) { append("$pct%") }
+                }
+                val rest = listOfNotNull(if (compact) resets?.removePrefix("resets ") else resets, if (!a.assignable) "off" else null)
+                rest.forEachIndexed { n, part ->
+                    if (n > 0 || length > 0) append(" · ")
+                    append(part)
+                }
+            }
+            Text(second, style = RmngType.LabelS, color = RmngColors.OnSurfaceVar, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
     }
 }
 
@@ -329,9 +418,9 @@ private fun BezelGauges(value: Double?, inner: Double?, pace: Double?, appearDel
     }
 }
 
-/** A small gauge: one ring of [value] over its track. */
+/** A small gauge: one ring of [value] over its [track]. */
 @Composable
-private fun Gauge(value: Double?, stroke: Dp, appearDelay: Int, modifier: Modifier) {
+private fun Gauge(value: Double?, stroke: Dp, appearDelay: Int, modifier: Modifier, track: Color = RmngColors.SurfaceLow) {
     val sweep = rememberSweep(value, appearDelay)
     val motion = LocalMotion.current
     val ambient = LocalAmbient.current
@@ -341,7 +430,7 @@ private fun Gauge(value: Double?, stroke: Dp, appearDelay: Int, modifier: Modifi
         val w = stroke.toPx()
         val r = size.minDimension / 2f - w / 2f
         val c = Offset(size.width / 2f, size.height / 2f)
-        ring(RmngColors.SurfaceLow, c, r, w, 1f, track = true, alpha = 1f - a)
+        ring(track, c, r, w, 1f, track = true, alpha = 1f - a)
         if (value != null) ring(color, c, r, ambientWidth(w, a), sweep.value)
     }
 }
@@ -444,8 +533,14 @@ private fun Modifier.toBaseline(margin: Dp): Modifier = layout { measurable, con
     layout(p.width, h) { p.place(0, 0) }
 }
 
-private val MINI = 44.dp
-private val MINI_STROKE = 6.dp
-private const val MAX_MINIS = 3
+/** An account row: a 28 dp gauge, its 7 day ring 4 dp wide and the inner window's 3 dp, 1.5 dp inside it. */
+private val ROW_GAUGE = 28.dp
+private val ROW_GAUGE_STROKE = 4.dp
+private val ROW_INNER_STROKE = 3.dp
+private val ROW_GAUGE_GAP = 1.5.dp
+private val ROW_CORNER = 24.dp
+
+/** Rows after this many share its entrance delay. */
+private const val MAX_STAGGERED = 4
 private const val GAUGE_SWEEP_MS = 1100
 private const val TIMELINE_MS = 1_400f

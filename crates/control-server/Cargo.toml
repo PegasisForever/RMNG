@@ -47,6 +47,11 @@ sha2 = "0.10"
 # Decode the `rmng exec` stdin payload (wire::ExecRequest.stdin_b64) before feeding it to
 # the docker exec stdin (src/web.rs host_exec). Same version as clone-daemon.
 base64 = "0.22"
+# Talk on Vertex AI (src/vertex.rs): RS256-signs the service account's JWT for Google's token
+# endpoint (already in the tree through rustls), and opens one Live WebSocket for the Settings
+# test of the voice setup.
+ring = "0.17"
+tokio-tungstenite = { version = "0.24", features = ["rustls-tls-webpki-roots"] }
 
 [dev-dependencies]
 # SOCK_SEQPACKET client connects for mediaplane's teardown-guard unit test: the server

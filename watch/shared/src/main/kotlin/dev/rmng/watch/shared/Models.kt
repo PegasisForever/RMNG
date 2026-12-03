@@ -216,6 +216,8 @@ data class ToolInFlight(
 data class PendingTool(
     val tool: String,
     val input: String? = null,
+    /** The call's whole input JSON, at most 16 KB. Only GET /api/hosts/:id/sessions/:sid sets it. */
+    val full: String? = null,
 )
 
 @Serializable

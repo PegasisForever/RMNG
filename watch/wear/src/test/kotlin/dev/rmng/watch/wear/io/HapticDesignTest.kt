@@ -56,6 +56,7 @@ class HapticDesignTest {
             Haptic.NEEDS_YOU to Predefined.DOUBLE_CLICK,
             Haptic.RUN_STARTED to Predefined.TICK,
             Haptic.RUN_ENDED to Predefined.CLICK,
+            Haptic.CALL_ENDED to Predefined.TICK,
         )
         assertEquals(expected.keys, Haptic.entries.toSet())
         expected.forEach { (h, e) -> assertEquals(h.name, Effect(e), play(h, none)) }

@@ -54,7 +54,7 @@ disk; `/` is its shell, `/app` the app), the JSON control API, two SSE streams, 
 | POST | `/api/linear/upload-relay` | Replay one PUT to a Linear-signed bucket URL (multipart) | 200 `{ok,status}` |
 | GET | `/api/linear/asset?url=` | Read one Linear-hosted image with a preset's key | 200 binary |
 | GET/PUT | `/api/config` | Read redacted config or merge a partial update | 200 `AppConfigRedacted` / `{config,networkWarning?}` |
-| POST | `/api/config/test` | Test a setting (`"docker"`, `"judge"`) | 200 `{ok,message}` |
+| POST | `/api/config/test` | Test a setting (`"docker"`, `"judge"`, `"voice"`) | 200 `{ok,message}` |
 | GET | `/api/setup/env` | Setup wizard environment preflight rows | 200 `SetupEnv` |
 | POST | `/api/login/begin` | Start an account sign-in and get the URL to open | 200 `{url}` |
 | POST | `/api/login/complete` | Redeem the pasted callback URL, store the account, join a pool | 200 `{ok,email}` |
@@ -74,6 +74,9 @@ disk; `/` is its shell, `/app` the app), the JSON control API, two SSE streams, 
 | GET | `/api/watch/events` | The summary on change, plus named `attention` and `brief` events | 200 SSE |
 | POST | `/api/hosts/:id/seen` | Clear a clone's unread flag without selecting it | 204 |
 | POST | `/api/clones/:id/mute` | Mute or unmute one clone | 204 |
+| POST | `/api/voice/session` | A Vertex AI Live setup for one session and a short-lived access token, for Talk on the watch | 200 `VoiceSession` |
+| POST | `/api/voice/read` | A Talk read tool's answer, as text for the model | 200 `{text,state}` |
+| GET | `/api/voice/events?clone=&sid=` | Notes for the model while a Talk call lasts | 200 SSE |
 | GET | `/api/hosts/:id/screenshot.jpg` | One monitor as a JPEG fitted to a box | 200 `image/jpeg` |
 | GET | `/api/server/version` | Check the running image and remote update status | 200 `UpdateStatus` |
 | POST | `/api/server/update` | Update the control-server image | 200 `Operation` |
@@ -983,7 +986,10 @@ the first message of each new assistant chat — non-secret; a preset's optional
 append rides along in each `presets` row), `assistant` (`{url, serverUrl}`: the chat panel's
 pi-web server and this server's address as that assistant reaches it),
 the Claude/Codex poll config, and the single account-pool list `groups` (names +
-member emails only — no credentials, so they pass through unredacted). An empty pool list
+member emails only — no credentials, so they pass through unredacted). One field is withheld:
+`vertex.serviceAccount`, the Vertex AI service account key Talk uses, is always `""`. In its
+place `vertex` carries `serviceAccountEmail` and `serviceAccountProject` (the stored key's
+`client_email` and `project_id`, empty when it does not parse) and `serviceAccountSet`. An empty pool list
 normalizes to one `Default` pool on save. See
 [PROTOCOL.md](PROTOCOL.md#config-schema) for the schema.
 
@@ -994,7 +1000,8 @@ Returns the redacted config. A wizard-finish
 flip (`setupComplete` false → true) materializes the lazy `rmng` network here; a failure is
 non-fatal and echoed as `networkWarning`. Merge rules: an **empty string keeps** the stored
 value; a non-empty string replaces it; `presets` rows merge by name (blank `linearKey` keeps
-the stored one); `groups` is replaced **wholesale** (the pool editor always
+the stored one); `vertex.serviceAccount` takes a key file's JSON text, and `none` removes the
+stored key; `vertex.project`, `vertex.location` and `voice.liveModel` read `default` as unset; `groups` is replaced **wholesale** (the pool editor always
 posts the full list, so an omitted pool is a deletion and `[]` normalizes to one empty
 `Default` pool). A save whose patch touches `groups` deletes imported accounts the new list
 leaves unclaimed (an account in zero groups is removed; the save fails 400 if a clone pins it).
@@ -1010,6 +1017,7 @@ so the verdict is about the field they are looking at rather than about the stor
 | --- | --- | --- |
 | `docker` | re-runs the Docker self-setup probe and collapses the environment report (daemon reachable, sock mount, render node) into one verdict. The row-by-row breakdown is `GET /api/setup/env` | neither |
 | `judge` | puts one real stuck-detection question to GPT, which exercises the account lookup, the token refresh, the endpoint and the model name together | `value` = the account email (blank = the first imported), `model` = the GPT model |
+| `voice` | gets an access token from the service account key, then opens one Vertex AI Live session with the saved `vertex.project`, `vertex.location` and `voice.liveModel`. It sends a short fixed instruction, every tool declaration Talk can send, and the fields the watch adds, then waits up to 15 s for `setupComplete` and closes. This exercises the key, the account's role, the project, the location, the model name, the voice settings and the whole setup message together. Nothing is spoken | `value` = an unsaved service account key, as JSON (blank = the stored `vertex.serviceAccount`) |
 
 ---
 
@@ -1171,7 +1179,7 @@ the list keeps the one that sorts first, and every `:sid` route addresses that o
 | `startedAt` | epoch ms? | |
 | `lastSaid` | string? | the last turn's final message (the `Stop` hook), else the newest assistant text in the transcript. At most 700 characters |
 | `tool` | `{name, input?, runningForSeconds}`? | the main agent's open tool call, from the hook log. Not set while `waiting`. `input` is the call's command, path or pattern, read the way a `tool` record is, else the input JSON as the hook kept it (400 characters) |
-| `pending` | `{tool, input?}`? | the open tool call a `waiting` session is asking about, `input` as on `tool` |
+| `pending` | `{tool, input?, full?}`? | the open tool call a `waiting` session is asking about, `input` as on `tool`. `full` is the call's whole input JSON, on the single-session GET only (below) |
 | `permissionMode` | string? | the newest `permissionMode` in the transcript, which prompt lines and `permission-mode` lines carry, else the mode on the process's command line (`--dangerously-skip-permissions`, `--permission-mode`). The server first reads a transcript's last 2 MB, and searches up to 64 MB further back only when those hold no mode |
 | `send` | `socket` \| `tmux` \| null | how `message` delivers. Null means read only. `socket` needs a Claude Code registry record with a `messagingSocketPath` and a `peerProtocol` of 1 or more |
 | `keys` | bool | a tmux pane is known, so `keys` works |
@@ -1195,6 +1203,16 @@ The environment is inherited, so a pane is taken only from a process that owns i
    from an agent's shell tool inherits that agent's `TMUX_PANE`, and the pane is the agent's.
 
 ### `GET /api/hosts/:id/sessions/:sid?tail=40&full=0` → `{ session, records: Rec[] }`
+
+While the session waits, `session.pending.full` holds the open call's whole input JSON: the
+input of the `tool_use` block whose id is the hook's `tool_use_id` for that call, in the last
+512 KB of the main transcript, cut to 16 KB with `…`. Without an id it is the newest block of
+the pending tool whose command or path starts with `pending.input`. One assistant message can
+hold several calls of one tool, and the newest of them is not always the one that asks. For
+`AskUserQuestion` that is every question, option and description, which the hook's 400
+characters cut off. It is left out when the transcript holds no such block (Codex and Cursor
+transcripts have none), or when the read fails or takes over 10 s. The list and the event
+stream never carry it.
 
 The newest `tail` records (at most 400). While a tailer runs (any client streams the session),
 they come from its shared ring: the records it has read since it started, up to 400, subagent
@@ -1377,6 +1395,151 @@ One monitor as raw JPEG bytes, through the daemon MCP's `list_monitors` and `scr
 aspect ratio, never above the native size. Each defaults to the native size. 404 for an unknown
 clone or monitor, 409 for a headless or archived clone, 502 when the daemon does not answer. It
 does not change `selected`.
+
+---
+
+## Voice (Talk)
+
+Talk is a real-time voice call on the watch with Gemini Live on Vertex AI about one agent
+session. The server does all the context work: it reads the session, writes the Live setup
+(model, generation config, system instruction and tools), and gets a short-lived Google access
+token from its Vertex AI service account. The watch opens the Live WebSocket itself with that
+token, sends the setup with its own fields added, streams audio, runs the model's tool calls,
+and forwards the server's strings. Handlers are in
+[voice.rs](../crates/control-server/src/voice.rs) and Google's side in
+[vertex.rs](../crates/control-server/src/vertex.rs). Everything the model reads is written in
+[voice_prompt.rs](../crates/control-server/src/voice_prompt.rs), and the shapes are in
+[crates/wire/src/voice.rs](../crates/wire/src/voice.rs).
+
+### Vertex AI credentials
+
+Talk does not use `judge.geminiKey` or any API key. Vertex AI has no ephemeral tokens, and an
+API key (an AI Studio key, or an Express mode key that starts with `AQ.`) does not expire, so the
+server must not give one to the watch. The server keeps a service account key and gives the
+watch only access tokens made from it:
+
+| Config field | Notes |
+| --- | --- |
+| `vertex.serviceAccount` | the JSON key file of a Google Cloud service account, verbatim. Write-only (see `GET /api/config`) |
+| `vertex.project` | the project the calls run in and bill to. Empty: the key's `project_id` |
+| `vertex.location` | `us-central1` when empty. Also `us` or `eu` (multi-region), or another region where the model runs |
+| `voice.liveModel` | the Vertex AI model id. Empty: `gemini-3.8-live` |
+
+Set up the account once, in the Google Cloud project:
+
+1. Enable the Vertex AI API (`aiplatform.googleapis.com`).
+2. Create a service account for Talk only, and give it the role Vertex AI User
+   (`roles/aiplatform.user`) on the project. Give it no other role: a token that leaks from a
+   watch can then do no more than call Vertex AI, until it expires.
+3. Create a JSON key for it, and paste the file in Settings, LLM, Talk on the watch. Then press
+   Test Talk (`POST /api/config/test` with `what: "voice"`).
+
+The server signs a JWT with the key (RS256, `iss` the key's `client_email`, scope
+`https://www.googleapis.com/auth/cloud-platform`) and trades it at the key's `token_uri`
+(`https://oauth2.googleapis.com/token`) for an access token, which Google makes for one hour.
+It keeps the newest token and hands it out while it has 15 minutes or more left, so the token
+service is called about once an hour.
+
+Every route answers 404, 409 and 503 as the session routes do.
+
+### `POST /api/voice/session` → `VoiceSession`
+
+Body `{ "clone": string, "sid": string, "tools": string[] }`. `tools` names the tools the watch
+implements.
+
+1. It answers 409 `Talk is turned off in Settings` when `voice.enabled` is false, 409
+   `no Vertex AI service account is set` without a key, and 409 `Vertex AI: ...` when the key
+   does not parse, names no project and Settings names none, or the location is not a location.
+2. It reads the session with its newest 20 records and `pending.full`, the clone row, and the
+   host agent's chat.
+3. It asks the judge model, at the same time and for at most 3 s each, for one spoken sentence
+   about what the session asks, and for a two-sentence summary of the host agent's reply when
+   that reply is under an hour old. Without a judge, or past 3 s, the context goes out without
+   them.
+4. It writes the system instruction: the rules, then a context block of at most 4,000
+   characters. The block has the session (current), what it asks with every question and option
+   (current), what the agent said last (current), the recent transcript newest first
+   (background), and the host agent (background, only while it works or within an hour of its
+   last reply). The session's working folder is given by its last part only, and code blocks
+   become a note of their length. Tool lines in the transcript keep their command or path, cut
+   to 200 characters.
+5. It declares the tools the watch named that the server knows and that can work on this
+   session: `propose_answer` and `propose_approve` for Claude Code only, `propose_host_task`
+   and `get_host_chat` only when `assistant.url` is set. Every tool is `BLOCKING`.
+6. It gets an access token, at the same time as the briefs (see
+   [Vertex AI credentials](#vertex-ai-credentials)). A refusal answers 502
+   `Google refused the service account (<status>): <error>: <description>`, and a network
+   failure 502 `Vertex AI unreachable: ...`. A private key that does not load answers 409.
+
+| `VoiceSession` field | Notes |
+| --- | --- |
+| `token` | a Google OAuth 2 access token of the service account. The watch sends it as `Authorization: Bearer <token>` on the WebSocket upgrade |
+| `wsUrl` | `wss://<host>/ws/google.cloud.aiplatform.v1beta1.LlmBidiService/BidiGenerateContent`, with no credential in it. The host is `<location>-aiplatform.googleapis.com`, or `aiplatform.<us\|eu>.rep.googleapis.com` for a multi-region |
+| `model` | `projects/<project>/locations/<location>/publishers/google/models/<voice.liveModel>` |
+| `expiresAt` | RFC 3339: when the token expires. A connection that is open goes on after it. The watch gets a new session 5 minutes before it and moves to it with its resumption handle |
+| `setup` | the server's part of the first message's `setup` object: `model`, `generationConfig` (audio out, the configured voice and language), `systemInstruction` and `tools`. The watch adds `sessionResumption`, `contextWindowCompression`, `inputAudioTranscription`, `outputAudioTranscription` and `realtimeInputConfig`, and sends `{"setup": ...}` |
+| `tools` | the declared tools |
+| `vocabulary` | titles and option labels, at most 100, for `inputAudioTranscription.customVocabulary` |
+| `opening` | the first user turn the watch sends after `setupComplete`, starting with `[watch]` |
+| `messagePrefix` | goes before every message Talk sends to the session: `(spoken on the watch) ` while `voice.spokenMarker` is on, else empty |
+| `hostTaskPrefix` | goes before every job Talk hands to the host agent: a line naming the session, then the marker |
+| `state` | `VoiceState`, below |
+
+The reply is about 20 KB at most (the setup is about 15 KB of it), far under the phone relay's
+90,000-byte cap. Each judge brief, including a Codex token refresh, runs within 3 s, and the
+token request, when the kept token is too old, within 7 s. The session read
+before them has no budget of its own beyond the 10 s of each transcript read, so a slow read
+can push the request past the phone relay's 15 s. The watch then shows "Talk did not start"
+with Try again.
+
+### `POST /api/voice/read` → `{ text, state: VoiceState }`
+
+Body `{ "clone", "sid", "what": "session" | "transcript" | "host_chat", "count"?,
+"includeTools"? }`. The read tools' answers, as text for the model.
+
+| `what` | `text` |
+| --- | --- |
+| `session` | the session lines, what it asks with every option description whole (6,000 characters), and what the agent said last |
+| `transcript` | the newest `count` records (1 to 40, default 10), oldest first, within 8,000 characters. User and agent text up to 1,500 characters each. With `includeTools`, each tool call and each result's first line as one line |
+| `host_chat` | whether the host agent works, and its last `count` messages (1 to 10, default 3), within 3,000 characters |
+
+### `VoiceState`
+
+The few facts the watch checks a proposed action against.
+
+| Field | Notes |
+| --- | --- |
+| `agent`, `status`, `waitingFor`, `send`, `keys` | as on `AgentSession` |
+| `pendingTool` | the tool a waiting session asks about |
+| `question`, `options` | the first question an `AskUserQuestion` menu shows, and its option labels in menu order. Key `1` picks the first |
+| `questionCount` | how many questions the `AskUserQuestion` menu shows, one at a time. 0 for any other dialog, or when the questions do not parse. The watch proposes an answer only when it is 1: a number key answers whichever question is on screen, and the server cannot see which one that is |
+| `destructive` | the pending permission prompt runs a clearly destructive command: `rm`, `sudo` or `doas`, `shred`, `dd`, `wipefs`, `mkfs`, `find -delete` or `-exec rm`, `git push` with a force flag, `--delete`, `--mirror` or a `+` or `:` refspec, `git reset --hard`, a forced `git clean`, `git branch -D`, or SQL with `DROP TABLE`, `DROP DATABASE`, `DROP SCHEMA` or `TRUNCATE TABLE`. Read from the call's `command` in `pending.full` and from the hook's own input, and a match in either counts. A command that hides its intent in a script is not caught |
+| `tapOnly` | `destructive` while `voice.tapOnlyDestructive` is on, and always while the pending tool is `Agent` or `Task`. A prompt that opens during one of those is a subagent's, and the server cannot see its command, so the model is told that instead of a command. The watch then runs an action only from a tap or double pinch on its Confirm, never from a spoken yes. A spoken refusal still works |
+| `key` | changes whenever the status, the pending tool, its input or `since` changes. An action proposed under one key runs only while a fresh read still has it |
+
+### `GET /api/voice/events?clone=&sid=` → SSE
+
+Notes for the model while the call lasts. The server follows the session's tail and the host
+chat, and the watch forwards each note as it is.
+
+1. A named `note` event `{ text, speak }` for each change the call cares about. `speak` true
+   means the watch sends it as a turn the model answers (`turnComplete: true`) once neither side
+   is speaking. False means silent context (`turnComplete: false`).
+   - The session starts waiting, or its question changes: spoken, with what it asks now. The
+     server first reads `pending.full` as the single-session GET does, for at most 3 s, so a
+     long question keeps every option. Past that the note has the hook's 400 characters.
+   - The session stops waiting (the question was answered or dismissed, maybe at the keyboard):
+     spoken.
+   - Any other status change: silent.
+   - A new main-agent message: silent, up to 1,500 characters.
+   - A new final reply from the host agent, once it is idle: spoken, as
+     `[host agent replied]` and the judge's two-sentence summary (8 s at most), else the reply
+     cut to 600 characters.
+   - The session ended: spoken, then the stream sends `gone` and ends.
+2. A named `ping` event every 5 s, plus a 20 s keep-alive comment.
+
+Every note starts with `[update]` or `[host agent replied]`, and the system instruction tells the
+model that such turns are never the operator's agreement.
 
 ---
 

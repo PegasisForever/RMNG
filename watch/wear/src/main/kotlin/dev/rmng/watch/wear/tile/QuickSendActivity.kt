@@ -81,7 +81,6 @@ import dev.rmng.watch.wear.DeepLink
 import dev.rmng.watch.wear.core.Outbox
 import dev.rmng.watch.wear.core.OwnAction
 import dev.rmng.watch.wear.graph
-import dev.rmng.watch.wear.ui.LiveUpdateAsk
 import dev.rmng.watch.wear.ui.OperatorBubble
 import dev.rmng.watch.wear.ui.motion.GlyphState
 import dev.rmng.watch.wear.io.Haptic
@@ -123,8 +122,6 @@ import kotlinx.coroutines.launch
  * Continue closes when the screen stops.
  *
  * While it is started it allows the Direct path's Wi-Fi request, as the app's main screen does.
- * A delivered send starts the clone's Live Update. The first one without the notification
- * permission asks for it ([LiveUpdateAsk]) before the screen closes.
  */
 class QuickSendActivity : ComponentActivity() {
     internal val vm: QuickSendViewModel by viewModels {
@@ -160,18 +157,15 @@ class QuickSendActivity : ComponentActivity() {
             RmngTheme(haptics) {
                 val run by vm.run.collectAsStateWithLifecycle()
                 // A new Continue starts the screen over: its stage, title and closing state.
-                run?.let { r -> key(r) { QuickSendRunScreen(r, graph) } }
+                run?.let { r -> key(r) { QuickSendRunScreen(r) } }
             }
         }
     }
 
     @Composable
-    private fun QuickSendRunScreen(run: QuickRun, graph: AppGraph) {
+    private fun QuickSendRunScreen(run: QuickRun) {
         val stage by run.sender.stage.collectAsStateWithLifecycle()
         val title by run.title.collectAsStateWithLifecycle()
-        // A first send without the notification permission asks for it before closing.
-        // The screen closes on the answer, also one given in the app while it waits.
-        var closing by remember { mutableStateOf(false) }
         QuickSendScreen(
             stage,
             title,
@@ -181,9 +175,8 @@ class QuickSendActivity : ComponentActivity() {
                 startActivity(DeepLink.openClone(this, run.sender.clone, openWaiting))
                 finish()
             },
-            onDone = { if (graph.liveUpdates.asking.value) closing = true else finish() },
+            onDone = ::finish,
         )
-        LiveUpdateAsk(shown = closing, onAnswered = ::finish)
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -199,10 +192,9 @@ class QuickSendActivity : ComponentActivity() {
 
     override fun onStop() {
         super.onStop()
-        // An ended Continue does not wait hidden for the next tap. While the notification
-        // question is open it stays: it closes on the answer. A countdown keeps running.
+        // An ended Continue does not wait hidden for the next tap. A countdown keeps running.
         val ended = vm.run.value?.sender?.stage?.value?.ended ?: true
-        if (!isChangingConfigurations && ended && !graph.liveUpdates.asking.value) finish()
+        if (!isChangingConfigurations && ended) finish()
     }
 
     private fun cloneOf(intent: Intent?): String? =
@@ -232,10 +224,7 @@ class QuickSendViewModel(private val graph: AppGraph, private val api: RmngApi =
         if (!QuickSend.startsAnew(current, clone)) return
         current?.undo()
         val title = MutableStateFlow(clone)
-        val sender = QuickSender(api, clone, viewModelScope) { at ->
-            graph.liveUpdates.sent(clone, at)
-            graph.fleetBeats.acted(clone, OwnAction.STARTS_RUN)
-        }
+        val sender = QuickSender(api, clone, viewModelScope) { graph.fleetBeats.acted(clone, OwnAction.STARTS_RUN) }
         _run.value = QuickRun(sender, title)
         viewModelScope.launch { graph.summaryCache.load()?.clone(clone)?.displayTitle?.let { title.value = it } }
         sender.start()

@@ -1,6 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
-<resources xmlns:tools="http://schemas.android.com/tools" tools:keep="@array/android_wear_capabilities">
-    <!-- The watch finds the phone relay node by this capability (RelayPaths.CAPABILITY). -->
+<resources>
+    <!-- The watch finds the phone relay node by this capability (RelayPaths.CAPABILITY).
+         res/raw/keep.xml keeps it in the release build. -->
     <string-array name="android_wear_capabilities">
         <item>rmng_relay</item>
     </string-array>

@@ -22,6 +22,13 @@ object UsageModel {
         return (elapsed.toDouble() / windowMs * 100.0).coerceIn(0.0, 100.0)
     }
 
+    /**
+     * The indices of every account but [selected], by 7 day use, highest first. An account with
+     * no 7 day reading goes last, and ties keep the summary's order.
+     */
+    fun othersByUse(d7: List<Double?>, selected: Int): List<Int> =
+        d7.indices.filter { it != selected }.sortedWith(compareByDescending<Int> { d7[it] ?: Double.NEGATIVE_INFINITY })
+
     fun level(pct: Double?): UsageLevel = when {
         pct == null -> UsageLevel.OK
         pct >= 90.0 -> UsageLevel.FULL

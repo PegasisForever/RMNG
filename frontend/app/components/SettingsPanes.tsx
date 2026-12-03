@@ -22,6 +22,7 @@ import { SettingsPresetList } from "~/components/SettingsPresetList";
 import { SettingsServerSection } from "~/components/SettingsServerSection";
 import { SettingsSshSection } from "~/components/SettingsSshSection";
 import { SettingsStuckSection } from "~/components/SettingsStuckSection";
+import { SettingsVoiceSection } from "~/components/SettingsVoiceSection";
 import type { ClaudeUsage, Operation } from "~/lib/types";
 import type { SettingsDraft } from "~/lib/settingsDraft";
 import { type AcctOrder, orderedAccounts } from "~/lib/accountOrder";
@@ -78,6 +79,8 @@ interface LlmPaneProps extends PaneDraftProps {
   onImportAccount: (provider?: "claude" | "codex", group?: string) => void;
   onTestJudge: () => void;
   judgeTestMessage: string | null;
+  onTestVoice: () => void;
+  voiceTestMessage: string | null;
 }
 
 /** Server: the form, the control-server's own version and update state. */
@@ -221,6 +224,8 @@ function LlmPane({
   onImportAccount,
   onTestJudge,
   judgeTestMessage,
+  onTestVoice,
+  voiceTestMessage,
 }: LlmPaneProps) {
   return (
     <>
@@ -280,6 +285,15 @@ function LlmPane({
         }
         onTest={onTestJudge}
         testMessage={judgeTestMessage}
+      />
+
+      <SettingsVoiceSection
+        voice={draft.voice}
+        vertex={draft.vertex}
+        onVoiceChange={(v) => onDraftChange("voice", v)}
+        onVertexChange={(v) => onDraftChange("vertex", v)}
+        onTest={onTestVoice}
+        testMessage={voiceTestMessage}
       />
     </>
   );
@@ -393,6 +407,9 @@ export interface SettingsFormProps {
    *  server's message, and one verdict overwriting the other would read as the wrong answer. */
   judgeTestMessage: string | null;
   onTestJudge: () => void;
+  /** The Talk test's verdict: one Gemini token minted with the unsaved key. */
+  voiceTestMessage: string | null;
+  onTestVoice: () => void;
 }
 
 /** The Board category's columns and what can be done to them, as the board module hands
@@ -444,6 +461,8 @@ export function SettingsPane(props: Omit<SettingsPanelProps, "draft"> & { draft:
           onImportAccount={props.onImportAccount}
           onTestJudge={props.onTestJudge}
           judgeTestMessage={props.judgeTestMessage}
+          onTestVoice={props.onTestVoice}
+          voiceTestMessage={props.voiceTestMessage}
         />
       );
     case "server":

@@ -27,7 +27,7 @@ sends it as the summary's `attention` list.
   doing, else the session counts, else the state. Running
   operations, such as a clone being made, show their progress under the rows. Settings is at the
   end of the list, also before the watch has reached the server. Usage joins it once the watch
-  has a summary.
+  has a summary, and Remote stands over the two while the summary has clones.
 - **Bezel ring.** The fleet screen's edge has one arc per clone, in list order. When a clone
   starts to need you, its arc flashes and the watch plays two strong clicks with the ripple.
   Scrolling the list lights the arc of the row in focus. When the server cannot be reached, the
@@ -36,12 +36,13 @@ sends it as the summary's `attention` list.
   under them gives the error and the summary's age.
 - **Clone.** Tap a row. The clone screen has the title, state and ticket, then Sessions with the
   session counts. Under them are the host agent's activity and its last 3 messages. The buttons
-  are Screenshot, Mark seen, Mute or Unmute, and Show on desk. Speak sends what you say to the
-  host agent, as text. Show on desk asks first, because it switches the clone on every open desk
-  and phone. Screenshot is off for a headless clone. When the clone has exactly one waiting
-  session, Sessions opens the list and then that session.
+  are Screenshot, Mark seen, Mute or Unmute, Show on desk and Desk remote, which opens the [desk
+  remote](#desk-remote). Speak sends what you say to the host agent, as text. Show on desk asks
+  first, because it switches the clone on every open desk and phone. Screenshot is off for a
+  headless clone. When the clone has exactly one waiting session, Sessions opens the list and then
+  that session.
 - **Opening at a clone.** The tile, the complication, the RMNG watch face, the phone's "Open on
-  watch", Continue's Open and a Live Update start the app at a clone. The clone opens over the
+  watch" and Continue's Open start the app at a clone. The clone opens over the
   fleet, so back returns to the fleet. When the fleet is already on screen, the clone grows out
   of its card as a tap would open it. A link that asks for the waiting session opens Sessions
   over the clone too, if the summary still shows exactly one waiting session. The clone then
@@ -56,13 +57,13 @@ sends it as the summary's `attention` list.
   status, the tool it runs or the question it asks, and its last words. The list refreshes every
   3 seconds while it is on screen. While the screen is dimmed, it refreshes about once a minute,
   when the watch wakes the app.
-- **Session.** A live transcript of one session. Speak, "Interrupt and speak" and Read aloud
+- **Session.** A live transcript of one session. Speak, "Interrupt and speak" and Talk
   sit at the bottom. Quick replies show as one-tap chips while the session takes messages and is
   neither busy nor waiting, and "More replies" opens the full list. When you have scrolled up, a
   pill counts the new rows. While the session waits, its question scrolls to the top of the
   screen, and new rows or reading aloud do not move it from there. If its tmux pane is known,
   number keys follow the question in the list and Esc is the bottom button, until it stops
-  waiting. A tap on a tool row shows its result. A result over 900 characters is cut there and
+  waiting. "Talk it through" follows the keys. A tap on a tool row shows its result. A result over 900 characters is cut there and
   ends with Open on phone. See
   [Talking to sessions](#talking-to-sessions).
 - **Voice.** Speak opens a listening screen that shows the words as they are heard. When you
@@ -72,12 +73,16 @@ sends it as the summary's `attention` list.
   then the system keyboard.
 - **Double pinch.** On Wear OS 7 (API level 37) and later, Pixel Watch's one-handed double pinch
   does the one thing a screen leads with. On the fleet it opens the clone that needs you, and on
-  that clone it presses Sessions, which leads to the waiting session. On a session that is not
-  waiting it presses Speak, and on the voice screen Send now. A pinch never answers a waiting
-  session. A wrist turn stays the system's back. See [Double pinch](#double-pinch).
-- **Read aloud.** Speaks the newest assistant message and highlights the word being read. A tap
-  stops it. With "Auto read aloud" on, an open session or host chat screen reads new assistant
-  text as it arrives.
+  that clone it presses Sessions, which leads to the waiting session. On a waiting session it
+  starts Talk, which sends nothing. On a session that is not waiting it presses Speak, and on
+  the voice screen Send now. During a call it presses Confirm on a proposal card. A wrist turn
+  stays the system's back. See [Double pinch](#double-pinch).
+- **Talk.** A voice call with Gemini about the open session: it explains what the session asks,
+  talks it through with you, and acts on the session only after you agree. See [Talk](#talk).
+- **Read aloud.** With "Auto read aloud" on, an open session or host chat screen reads new
+  assistant text as it arrives and highlights the word being read. A tap stops it. On a
+  session, the Talk button shows a moving equalizer while it reads. The host chat keeps its
+  Read aloud button, which speaks the newest message.
 - **Host chat.** The clone's host agent thread (the per-clone assistant chat in the web app).
   Tap the host agent card on the clone screen to open it. Speak sends a message. While the host
   agent works, a stop button ("Stop the host agent") ends its turn. Read aloud works as on a
@@ -100,25 +105,28 @@ sends it as the summary's `attention` list.
   phone is connected, it tries.
 - **Usage.** Each account's 7 day window, with a second window inside it: the Fable window for a
   Claude account, the 5 hour window for a Codex account. It also shows the 7 day reset time and
-  a mark where an even pace would be now. The other accounts' small gauges are below, one crown
-  turn down. A tap on one picks that account.
-- **Settings.** Server URL, Wi-Fi URL, Transport, Quick replies, Auto read aloud and Haptics. See
+  a mark where an even pace would be now. Every other account is a row below, one crown turn
+  down, by 7 day use, highest first. A row has a small gauge of both windows, the account's
+  label, its 7 day percentage and its 7 day reset time. The crown scrolls the rows and ticks as
+  each passes the middle of the screen. A tap on a row picks that account, and the list goes
+  back to the top.
+- **Desk remote.** Remote on the fleet, or Desk remote on a clone, opens it. The crown steps
+  through the clones, in the fleet's order, and the screen shows the clone's state and title
+  large. When the crown rests on a clone for half a second, that clone goes on the desk. See [Desk
+  remote](#desk-remote).
+- **Settings.** Server URL, Wi-Fi URL, Transport, Quick replies, Auto read aloud, Haptics and the Voice test. See
   [On the watch](#on-the-watch).
 - **Always on.** When you lower your wrist, the open screen stays up, dimmed: fills turn to thin
-  outlines, rings to thin lines, and Speak and the other bottom buttons hide. Nothing moves.
+  outlines, rings to thin lines, and Speak and the other bottom buttons hide. A Talk call goes on. Nothing moves.
   Streams keep running, but the screen shows their news, the time and the ages only about once
   a minute, when the watch wakes the app. A dialog, such as Open on phone's, steps aside, and a
   double pinch does nothing. Raise your wrist and the screen comes back where you left it, with
   its dialog.
-- **Live Update.** When a reply you send from the watch reaches a session, a notification
-  follows that clone: its title, "Agent working" and a timer from the send. It goes when the
-  clone needs you or stops. See
-  [Live Update while the agent works](#live-update-while-the-agent-works).
 
 Haptics: a click on each press. A tick then a click when a message or an action (a key, Mark
-seen, Stop) is delivered or the phone takes an Open on phone link, and a heavy click when a send
-or an action fails or may not have gone out. While the app is open, each change in the fleet
-has its own feel:
+seen, Stop, a desk remote switch) is delivered or the phone takes an Open on phone link, and a
+heavy click when a send or an action fails or may not have gone out. While the app is open, each
+change in the fleet has its own feel:
 
 - A clone starts to need you: two strong clicks, at once also while the screen is dimmed.
 - A clone starts working: one soft, low tick. It stays silent while the screen is dimmed,
@@ -138,9 +146,10 @@ The crown ticks as it turns a list. On a list of cards on API 36 and later, it t
 each card passes the middle of the screen. On a transcript, and on API 34 and 35, it plays the
 system's crown tick. Turning past the end of a list gives a bump, and a click marks the crown
 moving an open session to the next or previous one. On a screenshot, the crown ticks at each
-zoom step (1.4x, 2x, 2.8x, 4x and 5.7x) and bumps once at the fitted size and at 6x. On API 34
-and 35 the zoom steps tick and the ends do not bump. A double pinch clicks once, as a tap on the
-same button does. The Haptics setting turns them all off.
+zoom step (1.4x, 2x, 2.8x, 4x and 5.7x) and bumps once at the fitted size and at 6x. On the desk
+remote, it ticks at each clone and bumps once at the first and the last. On API 34 and 35 the
+zoom steps and the remote's clones tick and the ends do not bump. A double pinch clicks once, as
+a tap on the same button does. The Haptics setting turns them all off.
 
 The watch builds each pattern from the vibration primitives it supports, and falls back to
 plainer ones, then to the system's click, tick and double click. The app logs what the watch
@@ -171,8 +180,7 @@ supports, and the pattern each haptic plays, when it starts: `adb logcat -s Rmng
   is for the same clone. Otherwise the earlier Continue stops before it sends, and the new one
   starts. Only the tile's own tap starts a countdown: it carries a random key the app keeps for
   this install. A launch from another app lacks the key, so it opens the clone in the app
-  instead and sends nothing. A delivered send starts the clone's
-  [Live Update](#live-update-while-the-agent-works).
+  instead and sends nothing.
 - **Complication "RMNG attention".** As short text, the count of clones that need you. As a
   ranged value, working clones out of the clones that are not offline, with the same count as its
   text. As weighted elements, the tile's ring: one segment each for the clones that need you,
@@ -208,8 +216,8 @@ The phone app is named RMNG Watch.
   notification for each clone that starts to need you.
 - **Notifications.** One per clone, titled with the clone's name. The message is the agent's last
   words sized for a watch (see [Alert summaries](#alert-summaries)), else "The clone is now idle."
-  or "The clone went offline.". The actions are Reply (the
-  choices Mark seen, continue, yes and stop, or your own words), Mark seen and Mute. Android
+  or "The clone went offline.". The actions are Reply (the choices Show on desk, Mark seen,
+  continue, yes and stop, or your own words), Mark seen and Mute. Android
   bridges phone notifications to a paired watch. There the actions are Reply, shown inline, Open
   on watch, Mark seen and Mute. Open on watch opens the RMNG watch app at the clone.
 - **Screen.** The fleet as a ring with its counts, the stream's status, whether a watch is
@@ -266,8 +274,8 @@ The APK (Android application package) files land here:
 | Phone | `watch/phone/build/outputs/apk/release/phone-release.apk` | `watch/phone/build/outputs/apk/debug/phone-debug.apk` |
 
 The release APKs are minified with R8 and carry a Baseline Profile, a list of the classes and
-methods that Android compiles ahead of time. Both apps, debug and release, are versionCode 3,
-versionName 0.2.1. The build also writes the watch's profile as a separate file,
+methods that Android compiles ahead of time. Both apps, debug and release, are versionCode 5,
+versionName 0.3.0. The build also writes the watch's profile as a separate file,
 `watch/wear/build/outputs/apk/release/baselineProfiles/0/wear-release.dm`, for the install in
 [Watch over Wi-Fi](#watch-over-wi-fi).
 
@@ -379,6 +387,12 @@ its data kept. If `adb` refuses the install because the installed app was signed
 another key, remove it first with `adb -s <serial> shell pm uninstall dev.rmng.watch`. That also
 deletes the app's settings.
 
+Watch app 0.3.0 has no "Agent working" Live Update. The first time it opens after an update
+from 0.2, it removes what that notification left: a posted notification, its "Agent runs"
+channel, the alarm that ended a run, and the two settings it kept (`wear.liveRuns` and
+`wear.liveUpdates.asked`). It then stores `wear.liveUpdates.cleared`, so later starts skip the
+work.
+
 ## First run and settings
 
 Set up the phone first. It sends the server URL to the watch. To set the URL on the watch
@@ -418,8 +432,39 @@ instead, use Settings at the end of the fleet list. It is there before the first
 | Auto read aloud | Reads new assistant text on an open session or host chat screen. Off by default. |
 | Haptics | On by default. |
 | Watch face | Installs the RMNG watch face bundled in the app and makes it your watch face. See [Install the face from the watch](#install-the-face-from-the-watch). |
+| Voice test | Measures what [Talk](#talk) needs from this watch. Its screen also has the "Talk full duplex" switch. See [Voice test](#voice-test). |
 
 The line at the top of Settings shows the path in use, such as `Live via <phone name>`.
+
+### Voice test
+
+The Voice test checks the watch's audio and network for Talk, and opens one real Gemini Live
+call on Vertex AI. It needs a Vertex AI service account on the server (Settings, LLM, Talk on the
+watch) and at least one live agent session in the fleet. The call talks about that session, a waiting one first.
+
+1. Open Settings and tap **Voice test** at the end.
+2. Tap **Run** for the watch's default network, or **Run on Wi-Fi** to ask for Wi-Fi first.
+3. If the watch asks for the microphone, allow it.
+4. Keep the screen open for about 30 seconds. Gemini speaks about the session, and the mic
+   sends 6 seconds of sound, so say something.
+5. Read the lines on screen, or get them all with `adb logcat -s RmngVoiceProbe`.
+
+| Line | What it measured |
+| --- | --- |
+| `aec` | Whether the platform echo canceler and noise suppressor exist, and whether the echo canceler turned on |
+| `capture` | Whether 16 kHz capture from the `VOICE_COMMUNICATION` source starts, one second of it read, its level, and the input device |
+| `playback` | Whether a 24 kHz voice track plays a short tone, and the output device |
+| `wifi`, `network` | How long Wi-Fi took to come up, and which network carried the call: its transports, its reported bandwidth, and on Android 16 and later whether it is bandwidth constrained |
+| `live` | The time to get a token from `POST /api/voice/session`, to `setupComplete`, and to Gemini's first audio after the opening turn, then how much audio came back and the captions |
+| `send queue` | Audio frames sent and dropped, and the most audio the send queue held |
+
+Leaving the screen stops the test. The mic, the speaker, the socket and the network request are
+released when it ends.
+
+Under the lines, **Talk full duplex** keeps the mic open while Gemini talks, so you can talk
+over it. It is off by default. Turn it on only if the `aec` line shows the echo canceler
+attached and enabled, and a call of a few turns over the speaker shows no captions of Gemini's
+own words as yours. It takes effect at the next call.
 
 | Transport | What the code does |
 | --- | --- |
@@ -435,14 +480,9 @@ Permissions the watch asks for:
 - **Local network**, on Wear OS 7 or later, when the path first becomes Direct after the app
   opens. An app that targets API level 37 needs it to reach an address on the local network.
 - **Microphone**, when you tap Speak on a watch that has a speech recognition service. If you
-  deny it, Speak uses the system recognizer.
-- **Notifications**, when the first reply you send from the watch reaches a session, for the
-  [Live Update](#live-update-while-the-agent-works). The app first asks "Follow the agent?" with
-  one line on why. Allow opens the system prompt. Not now, or a denial in the system prompt,
-  leaves notifications off, and the app does not ask again. If the system prompt closes with no
-  answer, for example because you opened the app again from the launcher, the question comes
-  back. It waits while Open on phone's dialog shows. The tile's Continue screen asks before it
-  closes, and closes once you answer, there or in the app.
+  deny it, Speak uses the system recognizer. Talk asks for it too, and does not start without it.
+- **Notifications**, once, with the microphone when you first start Talk. Without it the call
+  still runs, but its notification with End does not show.
 - **Set the watch face** (`com.google.wear.permission.SET_PUSHED_WATCH_FACE_AS_ACTIVE`), when
   the watch face entry in Settings installs the face. It is asked once. After a denial, the entry
   opens the app's page in the system settings.
@@ -670,46 +710,6 @@ in.
   its echo arrives, the bubble turns sent. "Send again" sends the text again, so it can arrive
   twice.
 
-### Live Update while the agent works
-
-When a message from the session screen (Speak, a quick reply, More replies, the keyboard) or
-the tile's Continue reaches a session, the watch posts an ongoing notification for that clone
-and asks Android to promote it to a Live Update. Wear OS 7 shows a Live Update's status chip on
-the watch face or in the notification tray, depending on the watch, and Google says Live
-Updates can appear in Pixel Watch 5's At a Glance.
-
-- It shows the clone's title, "Agent working", a progress bar with no end in the working blue,
-  and a timer that counts from the send. A promoted notification's status chip shows the timer.
-- A tap opens the app at that clone, over the fleet, as the complication's tap does. See
-  [Opening at a clone](#the-watch-app).
-- Unpin removes it, and so does a swipe. Either way it stays away until that run ends. A new
-  send while the agent still works does not bring it back. The first send after the run ended
-  starts a new one.
-- Another send to the same clone restarts the timer and the limits below.
-- It ends with the first summary the watch stores after the send that shows the clone in the
-  attention list, idle, offline or gone, or one of its sessions waiting on a new question. The
-  phone's "needs you" notification then takes over. The server shows a working clone as idle
-  only after it has read idle for 60 seconds, so the end comes about a minute after the agent
-  stops, with that notification.
-- For 90 seconds after a send, the clone may still read as it did before your reply. Until a
-  summary shows it working, only a new question, offline or gone end the run in that time.
-  After 90 seconds with no summary that showed it working, the newest summary decides: idle or
-  in the attention list ends it.
-- After 30 minutes with no summary that shows the clone working, it ends, and Android removes
-  the notification at that time also when the app is closed. Each summary that shows the clone
-  working moves that limit to 30 minutes after it, in steps of at least 5 minutes, and only
-  then does the notification update.
-- The watch hears of summaries from its own stream while the app is open, and from the phone's
-  pushes while the phone holds the attention stream. With neither, no summary comes after the
-  send. The run then ends about 90 seconds after the send when the stored summary has the clone
-  idle or needing you, else after 30 minutes. With the app closed, an alarm runs that check.
-  Android may deliver it late, and while the watch sleeps it waits for the next wake.
-- Its channel, "Agent runs", makes no sound and no vibration.
-- When Android does not allow promotion, it posts as a plain ongoing notification. Below API
-  level 36 that is always the case.
-- It never shows for "needs you": Android's Live Update rules list alerts and chat messages as
-  uses to avoid. Messages to the host agent do not start one either.
-
 ### Alert summaries
 
 An agent's last message can run to 700 characters, and a watch shows about 140 at a glance. So
@@ -734,7 +734,8 @@ and Open on watch opens it on the watch.
 
 ### Replying from a notification
 
-Reply works on the phone, and on the watch's copy of the notification. The phone picks a session
+Reply works on the phone, and on the watch's copy of the notification. Its first two choices,
+Show on desk and Mark seen, send no text (see below). For any other reply, the phone picks a session
 in the clone that takes messages: an idle one first, then a busy one, then one with no status.
 Within each, the newest status change wins. It never picks a waiting session, where the text could
 pick a menu option, or a shell, where the text would run as a command. The text goes as a normal
@@ -758,9 +759,17 @@ message (`next`).
 
 Mark seen and Mute also have 9 seconds. They act on the server and remove the notification.
 
-The first reply choice is Mark seen, because a Pixel Watch double pinch sends the first Smart Reply
-of an alerting notification. Picking it, or replying "mark seen" in any case, works as the Mark
-seen action and sends no text to the clone.
+The first reply choice is Show on desk, because a Pixel Watch double pinch sends the first Smart
+Reply of an alerting notification. Picking it, or replying "show on desk" in any case, sends no
+text to the clone. The phone calls `POST /api/activate` for the clone, which selects it on every
+open desk. Selecting a clone also clears its `unread` on the server, so the phone makes no
+separate mark seen call. Then the notification goes, as with Mark seen. It has 9 seconds too.
+While the clone stays selected, its stops raise no alerts, the same as after a tap on the
+notification. Its stops alert again once a desk selects another clone.
+When it fails, the notification adds "Not shown on desk: <reason>".
+
+The second choice is Mark seen. Picking it, or replying "mark seen" in any case, works as the
+Mark seen action and sends no text to the clone.
 
 Open on watch shows only on the watch. Like every bridged action it runs on the phone, which
 sends `rmng-watch://clone/<clone id>` to the connected watches as a remote intent through
@@ -776,6 +785,149 @@ again until it raises a new attention event. When the stream reconnects, the pho
 clones that need you, have no notification and were not dismissed. It skips a clone that stops
 needing you before its turn. Only the first one posted makes a sound.
 
+## Talk
+
+Talk is a voice call with Gemini Live on Vertex AI about one session. Gemini reads the session's
+question and recent work from the server, explains it in a few words, and talks it through with
+you. It acts on the session only after you agree, and only through the watch's checks. It needs a
+Vertex AI service account on the server (Settings, LLM, Talk on the watch, and
+[API.md](API.md#vertex-ai-credentials)). The watch never gets the account's key. It gets a Google
+access token that works for at most one hour, and connects to Vertex AI with it over its own
+network.
+
+### Start a call
+
+- On a session, tap **Talk**, right of Speak.
+- On a waiting session, tap **Talk it through** under the keys, or double pinch. The pinch
+  sends nothing to the session.
+
+The first time, the watch asks for notifications, and for the microphone unless Speak already
+has it. Without the microphone, the call does not start. Talk is off while the
+session's stream cannot reach the server, and on a session that ended.
+
+### During the call
+
+- The top line shows the session's state dot and title.
+- The orb in the middle is green and follows your voice while you talk. It is grey and follows
+  Gemini's voice while Gemini talks. The ring around it is blue while the call connects, amber
+  while it reconnects or the connection is slow, and a still grey line when the call is live.
+- Captions show what Gemini says in white and what you say in green, newest at the bottom.
+  Turn the crown to read earlier lines.
+- The watch talks in turns. While Gemini speaks, the mic sends nothing. A tick tells you when
+  the mic opens again. To cut Gemini off, tap anywhere or double pinch. Its voice stops and the
+  mic opens. While a proposal card shows, the pinch and the card's buttons belong to the card.
+- Gemini speaks through the watch speaker. Auto read aloud stays quiet during a call.
+- When the session sends news, such as the question being answered at the desk or the host
+  agent replying, Gemini hears it. Anything it should say waits until neither of you is
+  talking.
+
+### Confirm an action
+
+When you tell Gemini what to do, a card rises with the exact action, such as "Answer 2. Move to
+the server store", and the watch plays two clicks. Then either:
+
+- **Say yes.** Gemini asks a yes or no question. Answer it after Gemini has finished. Only
+  your reply to Gemini's latest question counts: when Gemini reads the session again, what you
+  said before no longer does. Once Gemini's voice has played out, the watch shows a 2 second
+  ring around Confirm, with Undo. When the ring fills, the action runs. Undo, saying anything
+  but more yes, naming another option, or lowering your wrist stops it.
+- **Tap Confirm, or double pinch.** The action runs at once. A card takes neither for its first
+  0.6 seconds, so a tap meant for End or for an earlier card does nothing.
+
+Cancel on the card drops the action and tells Gemini. Gemini does not answer a menu that
+asks several questions: answer it with the number keys or at the desk. A permission prompt that runs a
+destructive command shows "Needs a tap": only Confirm runs it. So does a prompt a subagent
+asks, because the server cannot see its command. Nothing runs while the screen is
+dimmed or off. Gemini asks you to raise your wrist. A delivered action plays the confirm
+haptic. A refusal, a failure or an unsure result plays the heavy click, and Gemini says what
+happened. An action that timed out is never sent again.
+
+Text you dictate for the session goes out with "(spoken on the watch)" in front, so the agent
+knows it came from speech.
+
+### End a call
+
+- Tap **End**, press back, or swipe the session away.
+- Tap **End** on the "Talking about <session>" notification.
+- Say goodbye. Gemini ends the call when its goodbye has played.
+- After 3 minutes with neither of you talking, Gemini asks whether to keep talking. After about
+  5 minutes the call ends. While the host agent works on a job you gave it during the call, the
+  call waits up to 10 minutes.
+- When a phone call takes the audio, also one that was on before the call started, the call
+  pauses: Gemini is silent and hears nothing, and its news waits. If the audio is not back
+  within a minute, the call ends.
+
+The watch plays one low tick, and returns to the session. The mic, the speaker, the socket, the
+Wi-Fi request and the wake lock are released at once.
+
+### When a call does not start
+
+| The screen says | Why | What to do |
+| --- | --- | --- |
+| Set up Vertex AI in RMNG Settings | The server has no Vertex AI service account, or its key, project or location is not usable. The server's line follows | Fix it in the web app's Settings, press Test Talk, then start again |
+| Talk is off in RMNG Settings | Talk is turned off on the server | Turn it on in the web app's Settings |
+| Vertex AI unreachable | The server could not get an access token from Google, or Google refused the service account. Google's line follows | Try again. If Google refused the account, check its key and role in Settings |
+| Can't reach RMNG | The token request did not reach the server | Check the path on the fleet screen, then Try again |
+| Session not found | The server has no such clone or session | Close, then pick the session again on the fleet screen |
+| Talk did not start | The server answered with another error, such as an archived clone, or the request outran the phone relay's 15 seconds. The server's line follows | If Try again shows, try again. Otherwise fix what the line says |
+| Update the RMNG server | The server is older than Talk and has no `/api/voice` routes. It answers HTTP 405 | Deploy the server from the same release as the watch app |
+| Microphone unavailable | Another app holds the mic, or the mic stopped | Try again |
+| Connection lost | The connection to Gemini dropped and did not come back after 3 tries in a row. A connection that stays up 30 seconds starts the count over. Vertex AI also closes the connection this way when it refuses the token, the model or the setup | Try again. If it happens at once every time, press Test Talk in the web app's Settings to see Google's reason |
+
+While the call reconnects, the captions say "Reconnecting". "Slow connection" means the audio
+backs up on the way out, over half a second of it. Past 2 seconds, the watch drops your audio
+until the backlog drains.
+
+### The notification and the battery
+
+A call runs in a foreground service with one silent notification, "Talking about <session>",
+with End. It shows only during a call. Android requires it for a mic that keeps working with the
+screen off. The watch asks for no Live Update or Ongoing Activity.
+
+To save the watch's battery and CPU, the watch does no audio processing of its own beyond the
+platform's echo canceler and noise suppressor. It records at 16 kHz and plays at 24 kHz with no
+resampling. It sends 40 ms frames and leaves voice detection to Gemini. It sends no
+`audioStreamEnd` when the mic closes, because Vertex AI does not take that message. The call asks for Wi-Fi and waits
+up to 3 seconds for it. With Wi-Fi it keeps that request for the whole call, so Wi-Fi stays up
+with the screen off. Without Wi-Fi, or once Wi-Fi goes, it reconnects over the default network.
+Nothing of Talk runs when no call does.
+
+## Desk remote
+
+The desk is the clone the web app has selected. `POST /api/activate` switches it on every open
+desk, as a click on a clone there does. The desk remote on the watch turns the crown into a
+remote for it. Open it with Remote at the end of the fleet list, or with Desk remote on a clone
+screen. Desk remote on a clone that the remote opened goes back to that remote.
+
+- **Opening.** The remote opens on the clone the desk shows, from the summary's `selected`. With
+  no selection, or one the summary does not list, it opens on the first clone.
+- **Turning.** The crown steps through the clones in the fleet's order: the clones that need you
+  first, then working ones, then the rest. One step is 36 dp of crown turn, and it ticks as
+  each clone comes up. A turn past the first or the last clone bumps once. The bezel ring holds
+  one arc per clone, and the shown clone's arc is lit.
+- **Showing.** A card in the middle has the clone's state, its title on up to three lines and
+  its ticket. On the 41 mm screen the title takes two lines and the ticket is left out. A new
+  clone rolls in from the way the crown turned.
+- **Switching the desk.** When the crown rests on a clone for 500 ms and the desk does not show
+  it, the watch calls `POST /api/activate` for it. Under the card, "Showing on desk" stands
+  while the call runs, then "On desk" in green with the confirm haptic. A failure shows "Not
+  shown: <reason>" with a heavy click. The remote does not try again on its own: turn away and
+  back to try again. A quick turn through the list switches nothing until the crown rests.
+- **One switch at a time.** While a switch runs, the watch starts no other. When it ends and the
+  crown has rested on another clone meanwhile, that clone goes next. A switch for a clone the
+  crown has left plays no haptic and shows no error. Leaving the remote drops a switch that has
+  not answered yet. The server may still have received it, so the desk may still switch.
+- **Another desk.** When the summary says the desk shows another clone, the line under the card
+  reads "Desk: <title>". The remote does not switch the desk back.
+- **Opening the clone.** A tap on the card, or a double pinch, opens that clone's screen on the
+  watch. Back returns to the remote.
+- **Always on.** The card is an outline and the ring a thin line. The crown moves nothing while
+  the screen is dimmed, and a double pinch does nothing.
+- **TalkBack.** The remote has "Next clone" and "Previous clone" actions.
+
+Selecting a clone clears its `unread` on the server, so a clone that needed you leaves the
+attention list once the desk shows it.
+
 ## Double pinch
 
 On Wear OS 7 (API level 37) and later, the watch app takes the double pinch, the one-handed
@@ -788,8 +940,10 @@ the system's back, and on the voice screen it cancels, as back does.
 | Fleet | Opens the clone the "need you" count leads with, from its card. |
 | Clone | Presses Sessions while one of the clone's sessions waits. |
 | Sessions | Opens the first waiting session. |
-| Session | When you have scrolled up, goes to the newest message. At the newest message, presses Speak. |
+| Session | When you have scrolled up, goes to the newest message. At the newest message, presses Speak. On a waiting session, starts Talk. |
+| Talk | Presses Confirm on a proposal card, except during its countdown. With no card, stops Gemini while it talks. |
 | Voice | Presses Send now once words show. After a miss, presses Try again. |
+| Desk remote | Opens the clone the remote shows. |
 
 On the fleet and the sessions list, the card may stand low on the round screen, or out of view.
 The first pinch then brings it to the middle of the screen, and the next one opens it. On the
@@ -801,8 +955,10 @@ instead of growing from its card. A pinch aimed at the screen coming into view d
 A reply is a raise of the wrist, a pinch for Speak, your words and a pinch to send. If you had
 scrolled up, one more pinch comes first. A pinch never:
 
-- answers a waiting session. Its question or permission prompt takes a tap on a number key,
-  and the voice screen over a waiting session takes no pinch either.
+- answers a waiting session from the session screen. Its question or permission prompt takes a
+  tap on a number key, and the voice screen over a waiting session takes no pinch either. The
+  pinch there starts Talk, which sends nothing. Only Confirm on a Talk card, which shows the
+  exact action, answers by pinch.
 - presses Esc, "Interrupt and speak", a quick reply, Retry or "Send again".
 - acts on the voice screen that "Interrupt and speak" opened.
 
@@ -844,7 +1000,9 @@ app's settings.
 ### Background rules
 
 The watch app holds no connection in the background. It holds the summary stream while it is
-open, and asks for Wi-Fi only then and while the Continue screen shows. The tile, the complication and the notifications depend on
+open, and asks for Wi-Fi only then and while the Continue screen shows. A Talk call is the one
+exception: its foreground service keeps the mic, the Gemini socket and a wake lock for as long as
+the call runs, also with the screen off. The tile, the complication and the notifications depend on
 the phone.
 
 The phone holds the attention stream in a foreground service, with an ongoing "Holding the
@@ -879,14 +1037,33 @@ screenshot tests on that machine. These are unchecked:
   of a Data Layer request are not measured.
 - **Notifications on the watch.** Whether they show there, Reply by voice from the watch, and
   whether a dismissal on the watch reaches the phone. Also the inline Reply, Open on watch, and
-  which reply a double pinch sends: the Mark seen choice, or a reply the watch generated, since
-  Reply also allows generated replies.
+  which reply a double pinch sends: the Show on desk choice, or a reply the watch generated,
+  since Reply also allows generated replies.
 - **Alert summaries.** No real model has written a brief: the tests check the prompt's request
   body, the clean-up of an answer, and the phone's swap. Unchecked: how good the Gemini and
   ChatGPT summaries are and how long they take, and whether the watch's copy of the notification
   shows the brief once the phone swaps it in.
 - **Voice and sound.** The microphone prompt, the in-app recognizer and its fallbacks, and the
   timing of the read aloud highlight.
+- **Voice test and Talk.** Nothing has opened a Gemini Live session on Vertex AI with a real
+  service account yet, because none was available. Checked against Google: the server's signed
+  JWT reaches Google's token service and is read (a made-up account gets "account not found"),
+  and the Live endpoint reads the `Authorization: Bearer` header (a made-up token gets close
+  code 1008). The token request, the setup message and the client's reconnects are otherwise
+  checked against Google's documentation, Google's google-genai SDK and fakes only. Unchecked:
+  whether Vertex AI takes every setup field (`behavior: BLOCKING` on the tools,
+  `customVocabulary`), binary or text frames from Vertex AI, the resumption of a session on a
+  newer token, and everything the Voice test measures. Test Talk in Settings checks the setup
+  fields with a real account.
+- **A Talk call.** The call has run only against a fake Gemini link, fake audio and a fake
+  server in unit tests, and its screen in Robolectric. Unchecked on a watch: capture and
+  playback through `AudioRecord` and `AudioTrack`, where the voice track plays (speaker or a
+  Bluetooth headset), the 200 ms prebuffer, the 250 ms tail before the mic opens, whether the
+  echo canceler keeps Gemini's voice out of the mic in full duplex, and Gemini's voice detection
+  on the watch's mic. Also the foreground service and its notification, audio focus during a
+  phone call, the wake lock with the screen off, the Wi-Fi request, how the captions' pieces
+  join (the watch adds no spaces of its own), whether the countdown and Confirm feel right, and
+  the battery cost per minute of a call.
 - **Haptics.** Which vibration primitives Pixel Watch 5 supports, so which pattern each haptic
   plays there (the `RmngHaptics` log line says), and how each one feels on the wrist. Whether the
   fleet haptics come too often on a busy fleet. Whether the system's crown haptics, which the
@@ -920,12 +1097,11 @@ screenshot tests on that machine. These are unchecked:
   countdown, then tap Continue for another clone.
 - **Opening at a clone.** The tests start the activity in Robolectric, which does not run
   Android's task rules. Unchecked: that each surface's tap, the face's alias, the phone's remote
-  intent, Continue's Open and a Live Update's tap all reach the one running app through
-  `onNewIntent`, with one RMNG entry in Recents, also when the alias started the task. Also how
-  the clone's grow out of its card looks under the system's own animation as the app comes
-  forward. The app is `singleTask`, so a link, or a launch from the launcher, is expected to
-  close a system keyboard or permission prompt the app had open. A notification prompt closed
-  that way gives no answer, so "Follow the agent?" should show again. That is unchecked too.
+  intent and Continue's Open all reach the one running app through `onNewIntent`, with one RMNG
+  entry in Recents, also when the alias started the task. Also how the clone's grow out of its
+  card looks under the system's own animation as the app comes forward. The app is
+  `singleTask`, so a link, or a launch from the launcher, is expected to close a system keyboard
+  or permission prompt the app had open.
 - **Phone widget.** The widget on a launcher, its preview in the widget picker, and its sizes on
   a real home screen grid. The tests draw it from Glance's RemoteViews on Robolectric, in that
   machine's font. A launcher's font can be wider, so the widget leaves 15 percent spare width for
@@ -949,14 +1125,19 @@ screenshot tests on that machine. These are unchecked:
   that the dimmed screens light, 14.4% at most, was measured on the test renderer's pixels. The
   app draws the same dimmed form when the display reports low-bit ambient: anti-aliasing stays
   on.
-- **Live Update.** Whether Pixel Watch 5 allows promotion (`canPostPromotedNotifications`),
-  where the status chip shows, whether it reaches At a Glance (Google documents no rule for a
-  sideloaded app), and whether it keeps the app on screen instead of the watch face. Also how
-  late Android delivers the 90 second alarm and the 30 minute timeout with the app closed,
-  whether a timeout sends the delete intent (the watch then treats it as a swipe), how Wear
-  shows Unpin, and the permission prompt. Robolectric ran Android's own promotion check on the
-  built notification at API level 37. Also unchecked: that a Continue screen left in the
-  background closes when you answer the question in the app.
+- **Removing the Live Update.** No watch has updated from 0.2 to 0.3.0. Unchecked: that the
+  first start after the update cancels a posted "Agent working" notification, deletes its
+  channel and cancels its alarm. Robolectric ran the cleanup against its own notification and
+  alarm managers. Whether a notification or an alarm of 0.2 is still there after the update is
+  not known either.
+- **Desk remote.** No real crown has turned it. Unchecked: whether 36 dp of turn per clone
+  feels like one detent on Pixel Watch 5's crown (`RemoteDial.STEP_DP`, a starting value), the
+  tick per clone and the bump at the ends, and whether 500 ms of rest is the right wait before
+  the desk switches. Also unchecked: how fast a switch reaches an open desk over the phone relay,
+  and how TalkBack offers the "Next clone" and "Previous clone" actions.
+- **Usage with many accounts.** The rows have run with 12 sample accounts in Robolectric only.
+  Unchecked: how long labels read on the 41 mm screen, and the crown's tick per row on the
+  watch.
 - **Double pinch.** No gesture has reached the app on a watch. Unchecked: that each screen's
   subscription reaches the system, the hints and their pace, the click, and Speak's ripple on
   a pinch. Also unchecked: that the subscription goes as the screen dims, and comes back on

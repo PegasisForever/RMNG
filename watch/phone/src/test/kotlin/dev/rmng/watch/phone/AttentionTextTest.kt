@@ -63,12 +63,17 @@ class AttentionTextTest {
     }
 
     @Test
-    fun theFirstChoiceOnlyMarksSeen() {
-        assertEquals(listOf("Mark seen", "continue", "yes", "stop"), AttentionText.CHOICES)
-        assertTrue(AttentionText.marksSeen(AttentionText.CHOICES.first()))
+    fun theFirstChoiceShowsOnDeskAndTheSecondMarksSeen() {
+        assertEquals(listOf("Show on desk", "Mark seen", "continue", "yes", "stop"), AttentionText.CHOICES)
+        assertTrue(AttentionText.showsOnDesk(AttentionText.CHOICES[0]))
+        assertTrue(AttentionText.marksSeen(AttentionText.CHOICES[1]))
+        assertTrue("typed or spoken", AttentionText.showsOnDesk(" SHOW ON DESK "))
         assertTrue("typed or spoken", AttentionText.marksSeen(" mark seen "))
-        for (text in listOf(null, "", "continue", "yes", "stop", "mark seen and continue")) {
+        assertFalse(AttentionText.showsOnDesk("Mark seen"))
+        assertFalse(AttentionText.marksSeen("Show on desk"))
+        for (text in listOf(null, "", "continue", "yes", "stop", "mark seen and continue", "show on desk now")) {
             assertFalse(text.toString(), AttentionText.marksSeen(text))
+            assertFalse(text.toString(), AttentionText.showsOnDesk(text))
         }
     }
 

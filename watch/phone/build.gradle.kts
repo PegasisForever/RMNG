@@ -18,8 +18,8 @@ android {
         applicationId = "dev.rmng.watch"
         minSdk = 31
         targetSdk = 37
-        versionCode = 3
-        versionName = "0.2.1"
+        versionCode = 5
+        versionName = "0.3.0"
     }
 
     signingConfigs {
@@ -78,6 +78,26 @@ kotlin {
         jvmTarget.set(JvmTarget.JVM_17)
     }
 }
+
+// The watch finds the phone relay by the android_wear_capabilities array (res/values/wear.xml).
+// Nothing in code reads it, so the resource shrinker drops it unless res/raw/keep.xml keeps it.
+// This fails a release build whose APK lost it.
+val buildTools = android.buildToolsVersion
+val verifyRelayCapability = tasks.register("verifyReleaseRelayCapability") {
+    val apk = layout.buildDirectory.file("outputs/apk/release/phone-release.apk")
+    val aapt2 = androidComponents.sdkComponents.sdkDirectory.map { it.dir("build-tools/$buildTools").file("aapt2") }
+    doLast {
+        val out = ProcessBuilder(aapt2.get().asFile.path, "dump", "resources", apk.get().asFile.path)
+            .redirectErrorStream(true)
+            .start()
+            .inputStream.bufferedReader().readText()
+        val at = out.indexOf("array/android_wear_capabilities")
+        check(at >= 0 && out.substring(at, minOf(out.length, at + 300)).contains("\"rmng_relay\"")) {
+            "phone-release.apk has no android_wear_capabilities with rmng_relay: the watch cannot find the phone relay"
+        }
+    }
+}
+tasks.matching { it.name == "assembleRelease" }.configureEach { finalizedBy(verifyRelayCapability) }
 
 dependencies {
     implementation(project(":shared"))

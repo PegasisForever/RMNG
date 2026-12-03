@@ -22,16 +22,12 @@ import dev.rmng.watch.shared.WatchSummary
 import dev.rmng.watch.shared.rmngDataStore
 import dev.rmng.watch.wear.DeepLink
 import dev.rmng.watch.wear.MainActivity
-import dev.rmng.watch.wear.core.LiveRun
-import dev.rmng.watch.wear.core.LiveRuns
 import dev.rmng.watch.wear.graph
-import dev.rmng.watch.wear.io.LiveUpdateNotifier
 import dev.rmng.watch.wear.shots.Screens
 import dev.rmng.watch.wear.shots.ShotData
 import kotlin.math.abs
 import kotlinx.coroutines.runBlocking
 import org.junit.After
-import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Rule
@@ -191,34 +187,6 @@ class DeepLinkNavTest {
     /** The phone's "Open on watch": a VIEW intent with the clone link and nothing else. */
     @Test fun theViewLinkOpensTheClone() {
         launch(Intent(Intent.ACTION_VIEW, CloneLink.uri("we-161")).addCategory(Intent.CATEGORY_BROWSABLE))
-        assertClone("Working · WE-161")
-        back()
-        assertFleet()
-    }
-
-    /** What a tap on [clone]'s Live Update starts: its notification's content intent. */
-    private fun liveUpdateTap(clone: String): Intent {
-        val now = 1_800_000_000_000L
-        val run = LiveRun(clone, ShotData.fleet.clone(clone)!!.displayTitle, id = now - 60_000, sentAt = now - 15_000, deadline = now + LiveRuns.TIMEOUT_MS)
-        val n = LiveUpdateNotifier(context) { true }.build(run, now, promoted = true)
-        return shadowOf(n.contentIntent).savedIntent
-    }
-
-    /** A tap on a Live Update: the clone the agent works in, over the fleet. The intent has no task flags. */
-    @Test fun aLiveUpdateTapOpensItsClone() {
-        val tap = liveUpdateTap("we-161")
-        assertEquals(0, tap.flags and (Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP))
-        launch(tap)
-        assertClone("Working · WE-161")
-        back()
-        assertFleet()
-    }
-
-    /** The app runs, deep in another clone's sessions: the tap reaches it through onNewIntent and opens the clone. */
-    @Test fun aLiveUpdateTapReachesTheRunningApp() {
-        launch(DeepLink.openClone(context, "we-142", openWaiting = true))
-        assertSessions("Fix login redirect")
-        newIntent(liveUpdateTap("we-161"))
         assertClone("Working · WE-161")
         back()
         assertFleet()

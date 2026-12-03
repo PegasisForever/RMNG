@@ -24,6 +24,10 @@ data class WearPrefs(
     val quickReplies: List<String> = QuickReplies.DEFAULTS,
     val autoRead: Boolean = false,
     val haptics: Boolean = true,
+    /** Talk keeps the mic open while Gemini speaks. Off: the mic waits its turn (design 6.3). */
+    val talkFullDuplex: Boolean = false,
+    /** Talk asked for the notification permission once, so it does not ask again. */
+    val talkAskedNotifications: Boolean = false,
 )
 
 /** Reads and writes [WearPrefs] in the app's one DataStore, under "wear." keys. */
@@ -54,6 +58,10 @@ class WearSettings(context: Context) {
 
     suspend fun setHaptics(on: Boolean) = store.edit { it[HAPTICS] = on }
 
+    suspend fun setTalkFullDuplex(on: Boolean) = store.edit { it[TALK_FULL_DUPLEX] = on }
+
+    suspend fun setTalkAskedNotifications() = store.edit { it[TALK_ASKED_NOTIFICATIONS] = true }
+
     private fun Preferences.toPrefs() = WearPrefs(
         mode = TransportMode.parse(this[MODE]),
         directUrl = this[DIRECT_URL],
@@ -61,6 +69,8 @@ class WearSettings(context: Context) {
         quickReplies = QuickReplies.decode(this[QUICK_REPLIES]),
         autoRead = this[AUTO_READ] ?: false,
         haptics = this[HAPTICS] ?: true,
+        talkFullDuplex = this[TALK_FULL_DUPLEX] ?: false,
+        talkAskedNotifications = this[TALK_ASKED_NOTIFICATIONS] ?: false,
     )
 
     companion object {
@@ -70,5 +80,7 @@ class WearSettings(context: Context) {
         val QUICK_REPLIES = stringPreferencesKey("wear.quickReplies")
         val AUTO_READ = booleanPreferencesKey("wear.autoRead")
         val HAPTICS = booleanPreferencesKey("wear.haptics")
+        val TALK_FULL_DUPLEX = booleanPreferencesKey("wear.talkFullDuplex")
+        val TALK_ASKED_NOTIFICATIONS = booleanPreferencesKey("wear.talkAskedNotifications")
     }
 }

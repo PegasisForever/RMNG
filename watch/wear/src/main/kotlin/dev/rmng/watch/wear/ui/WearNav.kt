@@ -41,9 +41,11 @@ private object Routes {
     const val CHAT = "chat/{id}"
     const val SHOT = "shot/{id}"
     const val USAGE = "usage"
+    const val REMOTE = "remote"
     const val SETTINGS = "settings"
     const val QUICK = "quick"
     const val QUICK_EDIT = "quick/{index}"
+    const val VOICE_TEST = "voice-test"
 
     fun clone(id: String) = "clone/${e(id)}"
     fun sessions(id: String, openWaiting: Boolean = false) = "sessions/${e(id)}" + if (openWaiting) "?waiting=true" else ""
@@ -97,6 +99,10 @@ fun WearNav(links: LinkInbox = remember { LinkInbox() }) {
                                 moved()
                                 nav.navigate(Routes.SETTINGS)
                             },
+                            onRemote = {
+                                moved()
+                                nav.navigate(Routes.REMOTE)
+                            },
                             covered = open != null && hidden,
                             notice = notice,
                             front = open == null,
@@ -110,6 +116,7 @@ fun WearNav(links: LinkInbox = remember { LinkInbox() }) {
                                     onSessions = { waiting -> nav.navigate(Routes.sessions(id, waiting)) },
                                     onChat = { nav.navigate(Routes.chat(id)) },
                                     onScreenshot = { nav.navigate(Routes.shot(id)) },
+                                    onRemote = { nav.navigate(Routes.REMOTE) },
                                     transform = transform,
                                 )
                             }
@@ -144,6 +151,7 @@ fun WearNav(links: LinkInbox = remember { LinkInbox() }) {
 
 /** Every destination but the fleet. */
 private fun androidx.navigation.NavGraphBuilder.nested(nav: androidx.navigation.NavHostController) {
+    // A clone the remote opened. Its Remote goes back to that remote.
     composable(Routes.CLONE) { entry ->
         val id = entry.arg("id")
         CloneScreen(
@@ -151,6 +159,7 @@ private fun androidx.navigation.NavGraphBuilder.nested(nav: androidx.navigation.
             onSessions = { waiting -> nav.navigate(Routes.sessions(id, waiting)) },
             onChat = { nav.navigate(Routes.chat(id)) },
             onScreenshot = { nav.navigate(Routes.shot(id)) },
+            onRemote = { if (!nav.popBackStack(Routes.REMOTE, inclusive = false)) nav.navigate(Routes.REMOTE) },
         )
     }
     composable(
@@ -167,7 +176,9 @@ private fun androidx.navigation.NavGraphBuilder.nested(nav: androidx.navigation.
     composable(Routes.CHAT) { entry -> HostChatScreen(entry.arg("id")) }
     composable(Routes.SHOT) { entry -> ScreenshotScreen(entry.arg("id")) }
     composable(Routes.USAGE) { UsageScreen() }
-    composable(Routes.SETTINGS) { SettingsScreen(onReplies = { nav.navigate(Routes.QUICK) }) }
+    composable(Routes.REMOTE) { RemoteScreen(onClone = { nav.navigate(Routes.clone(it)) }) }
+    composable(Routes.SETTINGS) { SettingsScreen(onReplies = { nav.navigate(Routes.QUICK) }, onVoiceTest = { nav.navigate(Routes.VOICE_TEST) }) }
+    composable(Routes.VOICE_TEST) { VoiceProbeScreen() }
     composable(Routes.QUICK) { QuickRepliesScreen(onEdit = { nav.navigate(Routes.quickEdit(it)) }) }
     composable(Routes.QUICK_EDIT) { entry ->
         QuickReplyEditScreen(entry.arg("index").toIntOrNull() ?: -1, onDone = { nav.popBackStack() })

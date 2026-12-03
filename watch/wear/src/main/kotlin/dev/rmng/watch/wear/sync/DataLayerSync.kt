@@ -32,11 +32,7 @@ object DataLayerSync {
                 val json = DataMapItem.fromDataItem(item).dataMap.getString(RelayPaths.KEY_SUMMARY_JSON) ?: return true
                 if (atStart && !StartPull.wantsSummary(graph.summaryCache.loadJson())) return true
                 val at = System.currentTimeMillis()
-                if (graph.summaryCache.saveJson(json, at)) {
-                    val summary = SummaryCache.parse(json)
-                    graph.surfaces.onSummary(summary, at)
-                    graph.liveUpdates.onSummary(summary, at)
-                }
+                if (graph.summaryCache.saveJson(json, at)) graph.surfaces.onSummary(SummaryCache.parse(json), at)
             }
             else -> return false
         }

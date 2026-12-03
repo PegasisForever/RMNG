@@ -415,11 +415,12 @@ private val PAIR_GAP = 8.dp
 private val PAIR_BOTTOM = 10.dp
 
 /**
- * Plays a zoom detent with the Haptics setting on: the system's crown item and limit haptics
- * from API 36, as card lists play them, and a tick for a step before.
+ * Plays a crown detent with the Haptics setting on: the system's crown item and limit haptics
+ * from API 36, as card lists play them, and a tick for a step before. The screenshot's zoom and
+ * the desk remote use it.
  */
 @Composable
-private fun rememberDetentPlayer(): (Detent, Int) -> Unit {
+internal fun rememberDetentPlayer(): (Detent, Int) -> Unit {
     val on by rememberUpdatedState(LocalCrownTicks.current)
     val feedback by rememberUpdatedState(LocalCrownFeedback.current)
     val haptics by rememberUpdatedState(LocalHaptics.current)

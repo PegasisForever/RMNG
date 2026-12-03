@@ -178,12 +178,10 @@ fun HandoffDialogs(state: PhoneHandoffState) {
  * rest say why nothing opened, in the notice chip's colors: amber for the missing server URL,
  * rose when the phone is not connected or did not open the page. The app's reduced motion
  * reaches Material's dialogs, which then drop the progress ring. A dialog steps aside while the
- * screen is dimmed, and comes back for its full time on wake. The Live Update question waits
- * while one shows ([CountOpenDialog]). Pure: screenshot tests drive it.
+ * screen is dimmed, and comes back for its full time on wake. Pure: screenshot tests drive it.
  */
 @Composable
 fun HandoffDialogs(shown: Handoff, onDismiss: (Handoff) -> Unit) {
-    CountOpenDialog(shown != Handoff.None)
     val dimmed = LocalAmbient.current.active
     CompositionLocalProvider(LocalReduceMotion provides LocalMotion.current.reduced) {
         val text = OpenOnPhoneDialogDefaults.text

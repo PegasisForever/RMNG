@@ -129,6 +129,15 @@ open class ActionViewModel(protected val graph: AppGraph) : ViewModel() {
         }
     }
 
+    /** Shows [text] in the notice chip for a moment. */
+    fun say(text: String) {
+        viewModelScope.launch {
+            _notice.value = text
+            delay(NOTICE_MS * 2)
+            if (_notice.value == text) _notice.value = null
+        }
+    }
+
     private companion object {
         const val NOTICE_MS = 4_000L
     }
@@ -171,6 +180,7 @@ fun CloneScreen(
     onSessions: (openWaiting: Boolean) -> Unit,
     onChat: () -> Unit,
     onScreenshot: () -> Unit,
+    onRemote: () -> Unit = {},
     transform: ContainerTransformScope? = null,
 ) {
     val graph = LocalContext.current.graph
@@ -196,6 +206,7 @@ fun CloneScreen(
             seen = vm::seen,
             mute = vm::mute,
             desk = vm::activate,
+            remote = onRemote,
         ),
         transform = transform,
         voice = voice.ui(),
@@ -212,6 +223,8 @@ class CloneActions(
     val seen: () -> Unit = {},
     val mute: (Boolean) -> Unit = {},
     val desk: () -> Unit = {},
+    /** Opens the desk remote. */
+    val remote: () -> Unit = {},
 )
 
 /**
@@ -361,6 +374,9 @@ fun CloneView(
                     }
                     item(key = "desk") {
                         ActionButton("Show on desk", null, Icons.Desktop, { confirmDesk = true }, spec, Modifier.reveal(7), enabled = !busy, outlined = true)
+                    }
+                    item(key = "remote") {
+                        ActionButton("Desk remote", null, Icons.Remote, actions.remote, spec, Modifier.reveal(8), outlined = true)
                     }
                 }
             }
