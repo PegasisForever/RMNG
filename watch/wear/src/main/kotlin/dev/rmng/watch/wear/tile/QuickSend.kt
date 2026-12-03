@@ -91,13 +91,13 @@ object QuickSend {
  * Runs one Continue for [clone]: reads its sessions, counts down [QuickSend.COUNTDOWN_MS],
  * then sends [QuickSend.TEXT] with priority "next", as the session screen sends. Everything
  * runs in [scope], so cancelling it (the screen swiped away) before the send stops the send.
- * [onSent] hears a delivered send, with the epoch ms it started at.
+ * [onSent] hears a delivered send.
  */
 class QuickSender(
     private val api: RmngApi,
     val clone: String,
     private val scope: CoroutineScope,
-    private val onSent: (at: Long) -> Unit = {},
+    private val onSent: () -> Unit = {},
 ) {
     private val _stage = MutableStateFlow<QuickStage>(QuickStage.Finding)
     val stage: StateFlow<QuickStage> = _stage
@@ -152,10 +152,9 @@ class QuickSender(
 
     private suspend fun send(session: AgentSession) {
         _stage.value = QuickStage.Sending(session)
-        val at = System.currentTimeMillis()
         _stage.value = try {
             val r = api.sendToSession(clone, session.id, QuickSend.TEXT, now = false)
-            onSent(at)
+            onSent()
             QuickStage.Sent(session, r.via)
         } catch (e: CancellationException) {
             throw e

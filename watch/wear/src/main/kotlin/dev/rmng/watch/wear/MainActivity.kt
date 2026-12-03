@@ -29,22 +29,18 @@ import androidx.wear.compose.foundation.LocalAmbientModeManager
 import androidx.wear.compose.foundation.rememberAmbientModeManager
 import androidx.wear.compose.material3.AppScaffold
 import dev.rmng.watch.wear.data.FleetRepository
+import dev.rmng.watch.wear.io.LiveUpdateLeftovers
 import dev.rmng.watch.wear.net.LinkStatus
 import dev.rmng.watch.wear.sync.DataLayerSync
 import dev.rmng.watch.wear.ui.CrownFeedback
 import dev.rmng.watch.wear.ui.LinkInbox
-import dev.rmng.watch.wear.ui.LiveUpdateAsk
-import dev.rmng.watch.wear.ui.LocalOpenDialogs
 import dev.rmng.watch.wear.ui.LocalPinch
-import dev.rmng.watch.wear.ui.OpenDialogs
 import dev.rmng.watch.wear.ui.PinchGestures
 import dev.rmng.watch.wear.ui.RmngTimeText
 import dev.rmng.watch.wear.ui.WearNav
 import dev.rmng.watch.wear.ui.motion.AmbientHost
-import dev.rmng.watch.wear.ui.motion.FLIGHT_MS
 import dev.rmng.watch.wear.ui.motion.HapticChoreographer
 import dev.rmng.watch.wear.ui.motion.LocalAmbient
-import dev.rmng.watch.wear.ui.motion.Motion
 import dev.rmng.watch.wear.ui.theme.RmngTheme
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
@@ -78,8 +74,7 @@ class MainActivity : ComponentActivity() {
                     // dies with the process that scheduled it: draw from the stored summary.
                     val (summary, savedAt) = graph.summaryCache.loadStamped()
                     graph.surfaces.onSummary(summary, savedAt)
-                    // The timer that ends a run dies with the process too.
-                    graph.liveUpdates.check()
+                    LiveUpdateLeftovers(graph.app).clear()
                     DataLayerSync.pull(this@MainActivity)
                 }
                 try {
@@ -109,13 +104,8 @@ class MainActivity : ComponentActivity() {
                 RmngTheme(haptics, crownTicks = prefs.haptics, crownFeedback = crownFeedback) {
                     AmbientHost {
                         LocalNetworkPermission()
-                        // The Live Update question waits while a screen's own dialog shows.
-                        CompositionLocalProvider(LocalOpenDialogs provides remember { OpenDialogs() }) {
-                            CompositionLocalProvider(LocalPinch provides pinch) {
-                                AppScaffold(timeText = { RmngTimeText() }) { WearNav(links) }
-                            }
-                            // After the bubble lands.
-                            LiveUpdateAsk(delayMs = FLIGHT_MS + Motion.SHORT_MS.toLong())
+                        CompositionLocalProvider(LocalPinch provides pinch) {
+                            AppScaffold(timeText = { RmngTimeText() }) { WearNav(links) }
                         }
                         DimmedToFleet(graph.fleet)
                     }

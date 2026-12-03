@@ -28,8 +28,7 @@ data class FleetLive(val link: Link = Link.CONNECTING, val error: String? = null
 /**
  * The fleet summary. The cache is the one source: the phone's `/rmng/summary` pushes and this
  * app's own stream both write it, and the screens, the tile and the complication read it.
- * [onStored] hears each summary this stream stores, after the surfaces. [beats] picks the fleet
- * haptics the stream plays.
+ * [beats] picks the fleet haptics the stream plays.
  */
 class FleetRepository(
     private val api: RmngApi,
@@ -37,7 +36,6 @@ class FleetRepository(
     private val surfaces: SurfaceUpdater,
     private val haptics: Haptics,
     scope: CoroutineScope,
-    private val onStored: suspend (WatchSummary, Long) -> Unit = { _, _ -> },
     private val beats: FleetBeats = FleetBeats(),
 ) {
     /** The cached summary. Its JSON is decoded on [Dispatchers.Default], not on [scope]'s thread. */
@@ -94,10 +92,7 @@ class FleetRepository(
                     is WatchEvent.Summary -> {
                         _live.value = FleetLive(Link.LIVE)
                         val at = System.currentTimeMillis()
-                        if (cache.saveJson(e.json, at)) {
-                            surfaces.onSummary(e.summary, at)
-                            onStored(e.summary, at)
-                        }
+                        if (cache.saveJson(e.json, at)) surfaces.onSummary(e.summary, at)
                         beats.onSummary(e.summary, dimmed)?.let { haptics.play(it.haptic) }
                     }
                     is WatchEvent.Attention -> {

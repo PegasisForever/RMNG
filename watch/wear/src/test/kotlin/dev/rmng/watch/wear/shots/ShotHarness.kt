@@ -150,6 +150,18 @@ object ShotData {
         AccountRow("a4", Provider.CODEX, "codex", d7 = 12.0, h5 = 30.0, d7ResetsAt = "2026-12-02T00:00:00Z"),
     )
 
+    /** Twelve accounts: [accounts], then eight more, one with no reading and one off. */
+    val manyAccounts = accounts + listOf(
+        AccountRow("a5", Provider.CLAUDE, "research", d7 = 88.0, d7ResetsAt = "2026-12-03T06:00:00Z", fable = 44.0),
+        AccountRow("a6", Provider.CLAUDE, "ops", d7 = 7.0, d7ResetsAt = "2026-12-06T09:00:00Z", fable = 2.0),
+        AccountRow("a7", Provider.CODEX, "codex-2", d7 = 66.0, h5 = 95.0, d7ResetsAt = "2026-11-30T17:30:00Z"),
+        AccountRow("a8", Provider.CLAUDE, "design-review-bot", d7 = 52.0, d7ResetsAt = "2026-12-09T09:00:00Z", fable = 20.0),
+        AccountRow("a9", Provider.CLAUDE, "spare", d7 = null),
+        AccountRow("a10", Provider.CLAUDE, "billing", d7 = 97.0, d7ResetsAt = "2026-12-01T02:00:00Z", fable = 81.0),
+        AccountRow("a11", Provider.CODEX, "codex-3", d7 = 23.0, h5 = 10.0, d7ResetsAt = "2026-12-04T15:00:00Z", assignable = false),
+        AccountRow("a12", Provider.CLAUDE, "nightly", d7 = 71.0, d7ResetsAt = "2026-12-02T21:00:00Z", fable = 35.0),
+    )
+
     val fleet = WatchSummary(attention = listOf("we-142", "we-155"), clones = clones, accounts = accounts)
 
     /** we-161 stops working and wants the operator: 3 need you, and it moves up. */

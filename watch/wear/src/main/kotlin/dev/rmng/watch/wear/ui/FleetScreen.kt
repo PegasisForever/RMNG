@@ -123,14 +123,22 @@ import kotlinx.coroutines.launch
  * nothing is open over the fleet, so a double pinch may open a clone.
  */
 @Composable
-fun FleetScreen(onClone: (String) -> Unit, onUsage: () -> Unit, onSettings: () -> Unit, covered: Boolean = false, notice: LinkNotice? = null, front: Boolean = true) {
+fun FleetScreen(
+    onClone: (String) -> Unit,
+    onUsage: () -> Unit,
+    onSettings: () -> Unit,
+    covered: Boolean = false,
+    notice: LinkNotice? = null,
+    front: Boolean = true,
+    onRemote: () -> Unit = {},
+) {
     val graph = LocalContext.current.graph
     val summary by graph.fleet.summary.collectAsHeldState()
     val savedAt by graph.fleet.savedAt.collectAsHeldState()
     val live by graph.fleet.live.collectAsHeldState()
     val status by graph.connection.status.collectAsHeldState()
     ClaimAttentionBuzz(graph.fleet::claimAttentionHaptics, covered)
-    FleetView(summary, savedAt, live, status, System.currentTimeMillis(), onClone, onUsage, onSettings, onRetry = graph.fleet::retry, covered = covered, notice = notice, front = front)
+    FleetView(summary, savedAt, live, status, System.currentTimeMillis(), onClone, onUsage, onSettings, onRetry = graph.fleet::retry, covered = covered, notice = notice, front = front, onRemote = onRemote)
 }
 
 /**
@@ -177,6 +185,8 @@ fun FleetView(
     notice: LinkNotice? = null,
     /** Nothing is open over the fleet: a double pinch may open a clone. */
     front: Boolean = true,
+    /** Opens the desk remote. */
+    onRemote: () -> Unit = {},
 ) {
     val motion = LocalMotion.current
     val ambient = LocalAmbient.current
@@ -269,6 +279,29 @@ fun FleetView(
                         items(ops, key = { "op:" + it.id }) { op ->
                             Box(Modifier.padding(horizontal = side)) {
                                 InfoLine("${op.kind} ${op.target} ${op.pct.toInt()}%", spec, color = RmngColors.WorkTx, maxLines = 1)
+                            }
+                        }
+                    }
+                    // The desk remote needs clones to step through.
+                    if (summary?.clones?.isNotEmpty() == true) {
+                        item(key = "remote") {
+                            Row(
+                                Modifier.transformedHeight(this, spec).fillMaxWidth().padding(top = 4.dp),
+                                horizontalArrangement = Arrangement.Center,
+                            ) {
+                                CompactButton(
+                                    onClick = onRemote,
+                                    icon = { ButtonIcon(Icons.Remote, null) },
+                                    label = { Text("Remote", style = RmngType.LabelM) },
+                                    colors = ambient.colors(
+                                        ButtonDefaults.filledTonalButtonColors(
+                                            containerColor = RmngColors.Surface,
+                                            contentColor = RmngColors.OnSurface,
+                                            iconColor = RmngColors.OnSurface,
+                                        ),
+                                    ),
+                                    border = ambient.border(RmngColors.Surface),
+                                )
                             }
                         }
                     }
@@ -483,7 +516,7 @@ private fun RetryEdgeButton(onRetry: () -> Unit, modifier: Modifier) {
  * `--surface`. An idle or offline row recedes by size and tone, not opacity: `--surface-low`,
  * its title at 500 in `--on-surface-var`, one line, drawn at 84%.
  */
-private data class RowLook(val surface: Color, val title: Color, val subtitle: Color, val recedes: Boolean = false) {
+internal data class RowLook(val surface: Color, val title: Color, val subtitle: Color, val recedes: Boolean = false) {
     companion object {
         fun of(dot: DotState): RowLook = when (dot) {
             DotState.ATTENTION -> RowLook(RmngColors.AttnDeep, RmngColors.OnAttnDeep, RmngColors.AttnTx)

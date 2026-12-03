@@ -81,7 +81,7 @@ ambient.
    custom expand from the card bounds). Swipe to dismiss stays the system gesture and the content
    scales down as it is dragged.
 
-   A deep link (tile, complication, watch face, Live Update, the phone's "Open on watch") opens
+   A deep link (tile, complication, watch face, the phone's "Open on watch") opens
    its clone the same way when the fleet already stands on screen. The clone grows out of its
    card with no tap, on the same 480 ms. When the link starts the app, or brings it back from a
    deeper screen, the cards are still rising. The clone then fades and settles in from 92%. A
@@ -125,7 +125,16 @@ ambient.
 9. **Usage gauges.** Each account is a ring gauge (7 day) with a thinner inner ring (Fable). The
    rings sweep from 0 to their value on open with a stagger. A small tick on the ring marks the even
    pace point (`pacePct` in `frontend/app/lib/accountUsage.ts`). Over 90 percent the ring is rose,
-   over 70 amber, else blue.
+   over 70 amber, else blue. The selected account owns the bezel and the center. Every other
+   account is a row under the center, by 7 day use, highest first: a `--surface-low` card with
+   24 dp corners across the lens's width at the middle of the screen, as many as there are. A row
+   holds a 28 dp gauge (the 7 day ring 4 dp wide over a `--surface` track, and the inner window's
+   3 dp ring 1.5 dp inside it), the label in `t-title-s` `--on-surface`, the 7 day percentage in
+   the level's text color, and the reset time in `t-label-s` `--on-surface-var`. On the 41 mm
+   screen the percentage moves to the second line, before the reset time, which drops "resets".
+   Rows enter with the text's stagger, capped at the fifth, and their gauges sweep in with it. A
+   tap selects the row's account (a tick) and the list springs back to the top. The crown ticks
+   as each row passes the middle.
 10. **Screenshot.** A blurred low-resolution placeholder (the previous image, or a shimmer) sharpens
     into the new image (crossfade plus blur radius animating to 0). Crown zoom with a spring
     overscroll. Double tap toggles fit and 2x at the tap point. Open on phone and Refresh are a
@@ -148,7 +157,8 @@ ambient.
     ticks once as each card of a list passes the middle of the screen (API 36 and later, the
     system's item tick). Transcripts, whose rows can be taller than the screen, keep the
     system's tick per distance, and so does every list on API 34 and 35. A turn into the end of
-    a list bumps. A crown turn that moves an open session to its neighbor clicks. On the
+    a list bumps. The desk remote ticks as each clone comes up, with the same item tick, and
+    bumps at its first and last clone. A crown turn that moves an open session to its neighbor clicks. On the
     screenshot the crown ticks at each half doubling of the zoom (1.4x, 2x, 2.8x, 4x, 5.7x) with
     the same item tick, and bumps once per turn into the fitted size or 6x. A double pinch
     clicks once, through the press of the button it presses, and the gesture library's own
@@ -185,6 +195,7 @@ ambient.
     - Session: the newest message when scrolled up, then Speak. A waiting session takes none.
     - Voice orb: Send now once words show, Try again after a miss. The Interrupt orb and an orb
       over a waiting session take none.
+    - Desk remote: the clone's card, which opens the clone.
     - A clone or session screen takes none while it opens or closes, whether it grows from a
       card or fades.
 
@@ -220,6 +231,27 @@ ambient.
     pill is an outline, and a dialog steps aside until the wake, when it shows for its full
     time again.
 
+16. **Desk remote.** The crown as a remote for the desk, the clone the web app shows. The fleet's
+    bezel ring holds one arc per clone in the fleet's order, and the shown clone's arc is lit,
+    as the fleet lights the row in focus. In the middle stands the clone as a fleet card, in its
+    row look: `--attn-deep` when it needs the operator, `--surface` when it works,
+    `--surface-low` at rest. The card is 30 dp in from each side of the 228 dp screen, with
+    26 dp corners, and holds the status dot and state in `t-label-m`, the title in `t-title-l`
+    on up to three lines (two on the 41 mm screen, which drops the ticket), and the ticket in
+    `t-label-s`. One step of the crown (36 dp of turn, a value to tune on the watch) brings the
+    next clone with the item tick. The new card content rolls in from the way the crown turned
+    and the old one rolls out the other way, both clipped to the card (`snappy`, the old one
+    fading over `micro`, the new one over `short`). The card's fill crossfades over `short`.
+
+    Under the card one line says where the desk is: "On desk" with the desktop glyph in
+    `--mine-tx` when it shows this clone, "Showing on desk" in `--on-surface-var` while the
+    switch runs, "Not shown: <reason>" in `--attn-hi` after a failure, else "Desk: <title>" or
+    "Nothing on desk". A new line fades in once the old one has faded out. When the crown rests
+    500 ms, the desk switches, one call at a time, and the line's "On desk" lands with the
+    confirm haptic. A failure plays the heavy click. Reduced motion drops the roll: the card's
+    content crossfades. In ambient the card is an outline, the ring a thin line, and the crown
+    and the double pinch do nothing.
+
 ### Ambient
 
 The app is always on: with the wrist down the watch keeps the open screen up, dimmed, and wakes
@@ -242,9 +274,9 @@ the 41 mm screen, as its question stands at the top.
 - What sits at the bezel hides: Speak with Interrupt and Read aloud, Esc, Retry, Refresh with
   Open on phone, and the scroll indicators with the double pinch's scroll hint. The curved time
   keeps 10 px from the bezel. A screenshot fades out.
-- Dialogs step aside: Open on phone's, Show on desk's confirm and the Live Update question.
-  Each comes back on wake.
+- Dialogs step aside: Open on phone's and Show on desk's confirm. Each comes back on wake.
   Nothing takes a double pinch, and no pinch hint plays.
+- The crown moves nothing on the desk remote: its clone and the desk hold until the wake.
 - Nothing moves. Every infinite animation stops in its reduced state, every spec snaps, and the
   screen's live data (summary, transcript, chat, sessions, usage, a link's notice) holds. It
   takes the newest values, the time and the ages on each ambient tick, in one frame. With
@@ -280,26 +312,6 @@ WEIGHTED_ELEMENTS is the tile's ring for any face that draws it: one segment per
 the ring's order and colors (`--attn`, `--work`, `--idle`, `--off`), or one `--surface` segment
 with no data or no clones. Its text is the count and its title "need", both within 7
 characters. LONG_TEXT names the first attention clone under "2 need you".
-
-### Live Update
-
-While an agent works on a reply the operator sent from the watch, a promoted ongoing
-notification stands in for the working halo outside the app. It is the platform's template,
-in the RMNG code: the clone's title, "Agent working", an indeterminate progress bar colored
-`--work` (one `--work` segment colors it), the RMNG mark as the small icon on a `--work` accent,
-and a chronometer from the send, which the status chip shows. No short critical text: "working"
-may truncate in the chip, and a running count says the same thing better. It never colorizes
-and never buzzes, because the send already played the confirm haptic. Unpin uses the bell-off
-glyph. A tap opens its clone over the fleet. Its job is to hand over: it goes on the summary
-that raises the phone's "needs you" alert.
-
-The first send without the notification permission asks once, with Wear's alert dialog: a
-`--work-tx` bell, "Follow the agent?", one line of reason, and the dismiss and confirm buttons.
-It waits for the bubble to land (`FLIGHT_MS` plus `short`), and holds while Open on phone's
-dialog shows, so two dialogs never stack. On the tile's Continue screen it waits for the check
-and its hold, and the screen closes on the answer, also one given in the app. While the screen
-is dimmed the question steps aside, and it comes back on wake. When the system prompt closes
-with no answer, for example because a launch of the app cleared it, the question shows again.
 
 ### Watch face
 
@@ -347,7 +359,8 @@ field with a Test button that morphs into a check or a cross, the stream toggle,
 the last attention events that animate in. Dynamic color off: use the RMNG state colors on a dark
 neutral surface. Notifications use MessagingStyle with the clone title as the conversation and an
 agent avatar, so they look right on the watch. On the watch, Reply shows inline. Its first choice
-is Mark seen, which sends no text, because a Pixel Watch double pinch sends the first Smart Reply.
+is Show on desk, which sends no text, because a Pixel Watch double pinch sends the first Smart
+Reply. Mark seen, which sends no text either, is second.
 Open on watch, with a watch glyph, opens the clone in the watch app.
 
 The home screen widget is the hero card on the home screen: the same ring on a `SurfaceLow` card

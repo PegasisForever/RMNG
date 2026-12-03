@@ -78,6 +78,32 @@ class ReplyActionTest {
     }
 
     @Test
+    fun showOnDeskSelectsTheCloneAndSendsNoText() = runBlocking {
+        server.enqueue(MockResponse.Builder().code(200).body("{}").build())
+        reply("show on Desk")
+
+        until("the notification to go") { showing() == null }
+        until("the dismissal") { "pega-we-150" in PhoneSettings(app).loadDismissed() }
+        val activate = server.takeRequest(1, TimeUnit.SECONDS)!!
+        assertEquals("POST", activate.method)
+        assertEquals("/api/activate", activate.target)
+        assertEquals("""{"id":"pega-we-150"}""", activate.body!!.utf8())
+        // Selecting the clone clears its unread on the server: no seen call, no message, no chat.
+        assertEquals(1, server.requestCount)
+    }
+
+    @Test
+    fun aFailedShowOnDeskSaysSoAndSendsNoText() = runBlocking {
+        server.enqueue(MockResponse.Builder().code(502).body("bad gateway").build())
+        reply("Show on desk")
+
+        until("the failure line") { lastLine() == "Not shown on desk: HTTP 502, bad gateway" }
+        assertEquals("/api/activate", server.takeRequest(1, TimeUnit.SECONDS)!!.target)
+        assertEquals(1, server.requestCount)
+        assertTrue(conversation().none { it.second == "Show on desk" })
+    }
+
+    @Test
     fun markSeenMarksTheCloneSeenAndSendsNoText() = runBlocking {
         server.enqueue(MockResponse.Builder().code(204).build())
         reply("Mark seen")

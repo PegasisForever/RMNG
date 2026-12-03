@@ -29,8 +29,8 @@ class PhoneSettings(context: Context) {
     }
 
     /**
-     * Clones whose attention notification the operator dismissed (or handled with Mark seen or
-     * Mute) during their current attention. A reconnect does not post these again. A clone
+     * Clones whose attention notification the operator dismissed (or handled with Show on desk,
+     * Mark seen or Mute) during their current attention. A reconnect does not post these again. A clone
      * leaves the set when it leaves the attention list or raises a new attention event.
      */
     suspend fun loadDismissed(): Set<String> = store.data.map { it[DISMISSED] ?: emptySet() }.first()

@@ -182,17 +182,12 @@ class SessionViewModel(graph: AppGraph, val clone: String, val sid: String, seed
         post(key, s.text, s.now)
     }
 
-    /**
-     * A delivered send starts the clone's Live Update, its chronometer counting from the tap. The
-     * run it starts is the operator's own, so it plays no fleet haptic.
-     */
+    /** Sends a bubble's text. The run it starts is the operator's own, so it plays no fleet haptic. */
     private fun post(key: String, text: String, now: Boolean) {
-        val at = System.currentTimeMillis()
         viewModelScope.launch {
             try {
                 val r = graph.fleetBeats.owned(clone, OwnAction.STARTS_RUN) { graph.api.sendToSession(clone, sid, text, now) }
                 _ui.update { it.sent(key, r.via) }
-                graph.liveUpdates.sent(clone, at)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {

@@ -38,7 +38,9 @@ import dev.rmng.watch.wear.ui.SessionsUi
 import dev.rmng.watch.wear.ui.SessionsView
 import dev.rmng.watch.wear.ui.ShotUi
 import dev.rmng.watch.wear.ui.Title
+import dev.rmng.watch.wear.ui.RemoteView
 import dev.rmng.watch.wear.ui.UsageView
+import androidx.wear.compose.foundation.lazy.rememberTransformingLazyColumnState
 import dev.rmng.watch.wear.ui.faceItems
 import dev.rmng.watch.wear.ui.listItem
 import dev.rmng.watch.wear.ui.surface
@@ -205,6 +207,16 @@ class AmbientShots {
     }
 
     @Test fun usage() = still("ambient-usage") { UsageView(ShotData.accounts, now) }
+
+    /** Twelve accounts, scrolled to the rows: each row's card is an outline. */
+    @Test fun usageRows() = still("ambient-usage-rows") {
+        UsageView(ShotData.manyAccounts, now, rememberTransformingLazyColumnState(initialAnchorItemIndex = 4))
+    }
+
+    @Test fun remote() = still("ambient-remote") { RemoteView(ShotData.fleet.copy(selected = "we-161"), activate = {}, onClone = {}) }
+
+    @Config(qualifiers = Screens.SMALL)
+    @Test fun remoteSmall() = still("ambient-remote-small") { RemoteView(ShotData.fleet.copy(selected = "we-142"), activate = {}, onClone = {}) }
 
     @Test fun screenshot() = still("ambient-shot") { ScreenshotView("we-142", ShotUi(brightScreen()), onRefresh = {}) }
 

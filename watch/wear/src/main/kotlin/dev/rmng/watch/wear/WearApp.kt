@@ -13,7 +13,6 @@ import dev.rmng.watch.wear.data.WearPrefs
 import dev.rmng.watch.wear.data.WearSettings
 import dev.rmng.watch.wear.face.facePush
 import dev.rmng.watch.wear.io.Haptics
-import dev.rmng.watch.wear.io.LiveUpdates
 import dev.rmng.watch.wear.io.PhoneOpener
 import dev.rmng.watch.wear.io.RemotePhoneOpener
 import dev.rmng.watch.wear.io.Speaker
@@ -32,8 +31,7 @@ class WearApp : Application() {
 
 /**
  * The app's long-lived objects. The tile, complication and Data Layer services use only the
- * stores, [surfaces] and [liveUpdates], so a service start does not open the speech engine or
- * the network.
+ * stores and [surfaces], so a service start does not open the speech engine or the network.
  */
 class AppGraph(context: Context) {
     val app: Context = context.applicationContext
@@ -43,7 +41,6 @@ class AppGraph(context: Context) {
     val serverConfig = ServerConfig(app)
     val summaryCache = SummaryCache(app)
     val surfaces by lazy { SurfaceUpdater(app) }
-    val liveUpdates by lazy { LiveUpdates(app, summaryCache, scope) }
 
     val prefs: StateFlow<WearPrefs> by lazy { settings.prefs.stateIn(scope, SharingStarted.Eagerly, WearPrefs()) }
 
@@ -54,7 +51,7 @@ class AppGraph(context: Context) {
 
     /** The fleet haptics' state. Screens mark the operator's own actions here ([FleetBeats.acted]). */
     val fleetBeats = FleetBeats()
-    val fleet by lazy { FleetRepository(api, summaryCache, surfaces, haptics, scope, liveUpdates::onSummary, fleetBeats) }
+    val fleet by lazy { FleetRepository(api, summaryCache, surfaces, haptics, scope, fleetBeats) }
     val face by lazy { facePush(app) }
     val phone: PhoneOpener by lazy { RemotePhoneOpener(app) }
 }

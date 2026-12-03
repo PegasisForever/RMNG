@@ -220,25 +220,23 @@ class QuickSendTest {
         assertEquals(1, api.sends.size)
     }
 
-    /** A delivered Continue starts the clone's Live Update, from the moment the send began. */
-    @Test fun aDeliveredSendStartsTheLiveUpdateOnce() = runTest {
+    /** A delivered Continue reports itself once, so its run plays no fleet haptic. A refused one does not. */
+    @Test fun aDeliveredSendIsReportedOnce() = runTest {
         val api = FakeSessionsApi(listOf(idle), sendError = RmngHttpException(409, "the session has a dialog open", "/message"))
-        val sent = mutableListOf<Long>()
-        val s = QuickSender(api, "we-142", backgroundScope) { sent += it }.also {
+        var sent = 0
+        val s = QuickSender(api, "we-142", backgroundScope) { sent++ }.also {
             it.start()
             runCurrent()
         }
         advanceTimeBy(QuickSend.COUNTDOWN_MS + 1)
         runCurrent()
-        assertEquals("not for a refused send", emptyList<Long>(), sent)
+        assertEquals("not for a refused send", 0, sent)
         api.sendError = null
         s.retry()
         runCurrent()
-        val before = System.currentTimeMillis()
         advanceTimeBy(QuickSend.COUNTDOWN_MS + 1)
         runCurrent()
-        assertEquals(1, sent.size)
-        assertTrue(sent.single() in before..System.currentTimeMillis())
+        assertEquals(1, sent)
     }
 
     // --- A new tap on the tile while the screen shows a Continue ---

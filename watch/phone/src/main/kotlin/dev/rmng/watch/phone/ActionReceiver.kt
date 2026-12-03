@@ -17,7 +17,8 @@ import kotlinx.coroutines.withTimeout
 
 /**
  * Handles the notification actions, from the phone or bridged from the watch: Reply, Mark seen,
- * Mute, Open on watch, and Stop on the stream notification. Each call runs in [goAsync] under a
+ * Mute, Open on watch, and Stop on the stream notification. The Reply choices "Show on desk" and
+ * "Mark seen" send no text: they act as their own actions. Each call runs in [goAsync] under a
  * timeout, and the notification then shows what happened. Also gets the attention
  * notifications' delete intent, so a dismissed clone is not posted again when the stream
  * reconnects.
@@ -68,10 +69,17 @@ class ActionReceiver : BroadcastReceiver() {
             openOnWatch(context, notifier, clone, url)
             return
         }
-        // The first reply choice, the one a double pinch on the watch sends, sends no text.
-        val action = if (requested == ACTION_REPLY && AttentionText.marksSeen(reply)) ACTION_SEEN else requested
+        // The first two reply choices send no text. The first is the one a double pinch on the
+        // watch sends.
+        val action = when {
+            requested != ACTION_REPLY -> requested
+            AttentionText.showsOnDesk(reply) -> SHOW_ON_DESK
+            AttentionText.marksSeen(reply) -> ACTION_SEEN
+            else -> requested
+        }
         val failure = when (action) {
             ACTION_REPLY -> "Not sent"
+            SHOW_ON_DESK -> "Not shown on desk"
             ACTION_SEEN -> "Not marked seen"
             ACTION_MUTE -> "Not muted"
             else -> return
@@ -96,6 +104,12 @@ class ActionReceiver : BroadcastReceiver() {
                         markSeen(api, clone)
                     }
                     // Cancelling sends no delete intent, so the receiver records these itself.
+                    // Selecting a clone clears its unread on the server, as Mark seen does.
+                    SHOW_ON_DESK -> {
+                        api.activate(clone)
+                        PhoneSettings(context).addDismissed(clone)
+                        notifier.cancelAttention(clone)
+                    }
                     ACTION_SEEN -> {
                         api.seen(clone)
                         PhoneSettings(context).addDismissed(clone)
@@ -167,6 +181,12 @@ class ActionReceiver : BroadcastReceiver() {
 
         /** The delete intent of an attention notification: a swipe, Clear all, or a dismissal on the watch. */
         const val ACTION_DISMISSED = "dev.rmng.watch.action.DISMISSED"
+
+        /**
+         * Not a notification action: Reply with [AttentionText.DESK_CHOICE] selects the clone on
+         * every open desk (`POST /api/activate`).
+         */
+        private const val SHOW_ON_DESK = "dev.rmng.watch.action.SHOW_ON_DESK"
 
         private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     }

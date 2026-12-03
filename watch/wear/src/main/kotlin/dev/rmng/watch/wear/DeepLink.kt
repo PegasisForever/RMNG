@@ -7,7 +7,7 @@ import dev.rmng.watch.shared.CloneLink
 
 /**
  * The intents that open [MainActivity] at a clone. The tile, the complication, the RMNG watch
- * face, a Live Update and alerts build them here, and MainActivity reads them with [target].
+ * face and alerts build them here, and MainActivity reads them with [target].
  *
  * Three forms:
  * - [ACTION_OPEN_CLONE] with [EXTRA_CLONE_ID] opens that clone. [EXTRA_OPEN_WAITING] true also

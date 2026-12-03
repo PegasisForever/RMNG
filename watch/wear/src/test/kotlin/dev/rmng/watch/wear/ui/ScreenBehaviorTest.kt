@@ -26,6 +26,7 @@ import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performRotaryScrollInput
 import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.swipeRight
@@ -105,6 +106,37 @@ class ScreenBehaviorTest {
         accounts = ShotData.accounts.take(2)
         rule.waitForIdle()
         rule.onNodeWithContentDescription("personal: 93 percent").assertExists()
+    }
+
+    /**
+     * Twelve accounts: the other eleven are rows, the last one reachable too, and the crown
+     * ticks as rows pass the middle. A tap on the last row selects it: it leaves the rows for
+     * the center, and the list goes back to the top.
+     */
+    @Test fun usageReachesEveryAccount() {
+        var items = 0
+        val feedback = object : CrownFeedback {
+            override fun item(deviceId: Int) {
+                items++
+            }
+
+            override fun limit(deviceId: Int, atStart: Boolean) = Unit
+        }
+        rule.setContent { Watch { CompositionLocalProvider(LocalCrownFeedback provides feedback) { UsageView(ShotData.manyAccounts, now) } } }
+        rule.waitForIdle()
+        repeat(20) {
+            rule.onNode(hasScrollToIndexAction()).performRotaryScrollInput { rotateToScrollVertically(60f) }
+            rule.mainClock.advanceTimeBy(16)
+        }
+        rule.waitForIdle()
+        assertTrue("the crown ticks per row, $items", items >= 4)
+        val spare = hasContentDescription("spare: 0 percent")
+        rule.onNode(hasScrollToIndexAction()).performScrollToNode(spare)
+        rule.onNode(spare).performClick()
+        rule.waitForIdle()
+        rule.onAllNodes(spare).assertCountEquals(0)
+        // The center's line: the label, with no reset time to show.
+        rule.onNodeWithText("spare").assertExists()
     }
 
     /** Two processes on one session id: one card, and no duplicate lazy list key. */
