@@ -56,6 +56,20 @@ interface RmngApi {
 
     /** POST /api/activate: shows the clone on the desk. Switches the selection for every viewer. */
     suspend fun activate(clone: String)
+
+    /**
+     * POST /api/voice/session: a Gemini Live token locked to the context of session [sid], with
+     * the [tools] the watch implements. The fakes of the other screens need not implement it.
+     */
+    suspend fun voiceSession(clone: String, sid: String, tools: List<String>): VoiceSession =
+        throw UnsupportedOperationException("voiceSession")
+
+    /** POST /api/voice/read: one Talk read tool's answer, as text for the model. */
+    suspend fun voiceRead(clone: String, sid: String, what: VoiceReadKind, count: Int? = null, includeTools: Boolean = false): VoiceRead =
+        throw UnsupportedOperationException("voiceRead")
+
+    /** GET /api/voice/events?clone=&sid=. Parse with [toVoiceEvent]. */
+    fun voiceEvents(clone: String, sid: String): Flow<SseEvent> = throw UnsupportedOperationException("voiceEvents")
 }
 
 /** [RmngApi] over any [Transport]. */
@@ -112,6 +126,19 @@ class RmngApiClient(val transport: Transport) : RmngApi {
         call("POST", "/api/activate", encode(IdBody.serializer(), IdBody(clone)), needsBody = false)
     }
 
+    override suspend fun voiceSession(clone: String, sid: String, tools: List<String>): VoiceSession {
+        val body = encode(VoiceSessionBody.serializer(), VoiceSessionBody(clone, sid, tools))
+        return RmngJson.decodeFromString(VoiceSession.serializer(), call("POST", "/api/voice/session", body).text())
+    }
+
+    override suspend fun voiceRead(clone: String, sid: String, what: VoiceReadKind, count: Int?, includeTools: Boolean): VoiceRead {
+        val body = encode(VoiceReadBody.serializer(), VoiceReadBody(clone, sid, what, count, includeTools))
+        return RmngJson.decodeFromString(VoiceRead.serializer(), call("POST", "/api/voice/read", body).text())
+    }
+
+    override fun voiceEvents(clone: String, sid: String): Flow<SseEvent> =
+        transport.stream("/api/voice/events?clone=${seg(clone)}&sid=${seg(sid)}").sseEvents()
+
     private suspend fun <T> get(path: String, serializer: KSerializer<T>): T =
         RmngJson.decodeFromString(serializer, call("GET", path, null).text())
 
@@ -138,6 +165,14 @@ class RmngApiClient(val transport: Transport) : RmngApi {
     @Serializable private data class TextBody(val text: String)
     @Serializable private data class MuteBody(val muted: Boolean)
     @Serializable private data class IdBody(val id: String)
+    @Serializable private data class VoiceSessionBody(val clone: String, val sid: String, val tools: List<String>)
+    @Serializable private data class VoiceReadBody(
+        val clone: String,
+        val sid: String,
+        val what: VoiceReadKind,
+        val count: Int? = null,
+        val includeTools: Boolean = false,
+    )
 
     companion object {
         /** Percent-encodes one path segment. */
