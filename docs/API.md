@@ -143,8 +143,12 @@ replace only their own rows (`clone_ops::replace_provider_views`), so a reader f
 existed has none, which means Claude. `ClaudeUsage` carries no tokens, only `email`, `active`,
 `assignable` (whether the account can run a clone right now, see
 [Accounts](#accounts-claude--codex)), the `fiveHour`/`sevenDay` windows, Claude's model-scoped
-`fable` window, `spend`, and `resetCredits`: the usage resets left (Codex's reset credits, or
-the resets on a Claude account's reset grants, with one line per grant in `resetDetail`).
+`fable` window, `spend`, `resetCredits`: the usage resets left that clear the all-models limit
+(Codex's reset credits, or the resets on a Claude account's grants that clear its weekly window),
+and Claude's `fableResetCredits`: the resets left that clear only the Fable limit. `resetDetail`
+holds one line per Claude grant. Since 2026-10-30 Claude Ultra (the old Max 20x) reports no
+five-hour window, and Codex Pro has not since July 2026: `fiveHour` is then absent, and the
+rotator gates and ranks that account by `sevenDay` alone.
 
 `Clone` carries its `id` and `host`, the `managed` flag
 (true = a Docker container named after the clone id backs it; false = a plain unmanaged
@@ -1072,7 +1076,7 @@ pinnable by name, and it becomes assignable again by itself the moment one refre
 transition is logged once in each direction, and the accounts panel marks the account
 "sign in again".
 
-### The twelve account endpoints
+### The account endpoints
 
 Symmetric across the two providers — `{claude,codex}` below is a literal path segment, and the two
 sets differ only in which store and credential file they touch.
@@ -1085,6 +1089,8 @@ sets differ only in which store and credential file they touch.
 | `POST /api/{claude,codex}/swap` | `{host, account, group?}` | `{ok, account, group, selection}` | Change a clone's selection. `account` is `auto` or an email pin; `group` binds (name), unbinds (null), or keeps (absent) the pool; the reply echoes the resolved account + pool + normalized selection |
 | `POST /api/{claude,codex}/delete` | `{account}` | `{ok, moved}` | Remove an imported account by email. `moved` is the ids of clones reassigned off it |
 | `POST /api/{claude,codex}/rotate` | — | `{ok}` | Run one pool-rotation pass immediately (it otherwise runs every 10 min). Ops/testing |
+| `GET /api/{claude,codex}/resets?account=<email>` | — | `AccountResets` | Every usage reset the account holds, read live from the provider (see below) |
+| `POST /api/{claude,codex}/resets/use` | `{account, id}` | `UseResetReply` | Use one reset (`id` from the list) on the account. On success the account's usage is read again and put on screen at once |
 
 **Swap** resolves the selection and acts immediately: a pool (or the `group` field) picks a
 member — stickily, keeping the incumbent account when it is already an eligible member of the
@@ -1098,7 +1104,25 @@ change. Clones merely *running* it via `auto`/a pool are not blockers: they are 
 rotation pass the delete triggers, and any that can't be placed (the account was a pool's only
 member) have the dangling reference cleared rather than being left pointed at a deleted account.
 
-Errors from `login/*`, `delete`, and `rotate` are `{error}` JSON bodies (what the
+**Resets.** `AccountResets` is `{email, provider, resets: UsageReset[]}`. A `UsageReset` is
+`{id, label, scope, left, total, endsAt, clears, usableNow, unavailableReason}`
+([control.rs](../crates/wire/src/control.rs)). A Claude account lists one per reset grant
+(Anthropic's `cedar_ember` program, [claude_reset.rs](../crates/control-server/src/claude_reset.rs)).
+`clears` is Anthropic's list of the windows one use clears; `scope` is `all` when that list holds
+`seven_day` or `five_hour`, else `fable` (seen 2026-12-08: the "New model launch: one Fable reset"
+grant clears only `seven_day_overage_included`, the Fable weekly window). A Codex account lists
+at most one reset, id `credit`: its pool of reset credits, usable while ChatGPT's
+`applicable_available_count` is above 0. `unavailableReason` is the provider's word
+(`cooldown`, `needs_limit`, ...) or ours: `none_left`, `paused`, `not_applicable`.
+
+`UseResetReply` is `{ok, result, reason, resetsLeft}`. A refusal by the provider is still `200`,
+with `ok: false` and its answer in `result` (Claude `already_used`, `not_limited`, `cooldown`,
+`ineligible`, `unavailable`; Codex `nothingToReset`, `noCredit`, `alreadyRedeemed`). A manual use
+sets no `claudeResetMarks`/`codexResetMarks` entry: those only stop the automatic gate from
+spending twice in one week. `404` for an email with no imported account on that side, `400` for a
+Codex id other than `credit`, `502` when the provider could not be asked.
+
+Errors from `login/*`, `delete`, `rotate` and `resets` are `{error}` JSON bodies (what the
 frontend's `postJson` reads); `swap` returns a plain string, like the clone-lifecycle routes.
 
 ---

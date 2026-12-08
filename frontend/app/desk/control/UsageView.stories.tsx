@@ -20,6 +20,7 @@ const meta = {
     operations: [],
     onRefresh: fn(),
     onReplaceAccount: fn(),
+    onResets: fn(),
   },
 } satisfies Meta<typeof UsageView>;
 

@@ -10,6 +10,9 @@ import type { Operation } from "~/lib/types";
 import type { SetupEnv } from "~/lib/wire/SetupEnv";
 import { serverErrorText } from "~/lib/serverError";
 import type { UpdateStatus } from "~/lib/wire/UpdateStatus";
+import type { AccountResets } from "~/lib/wire/AccountResets";
+import type { Provider } from "~/lib/wire/Provider";
+import type { UseResetReply } from "~/lib/wire/UseResetReply";
 
 // Client-side API wrappers. Most of these send JSON; the server mutates state and
 // broadcasts, so the caller doesn't need the response beyond error handling. The UI
@@ -174,6 +177,15 @@ export const completeLogin = (
   replaced: string | null;
   moved: string[];
  }>;
+
+/** Every usage reset one account holds, read live from its provider. */
+export const listResets = (provider: Provider, account: string) =>
+ getJson(`/api/${provider}/resets?account=${encodeURIComponent(account)}`) as Promise<AccountResets>;
+
+/** Use one reset (`id`, from `listResets`) on one account. `ok: false` when the provider
+ *  refused it; the reply says why. Throws when the provider could not be asked. */
+export const applyReset = (provider: Provider, account: string, id: string) =>
+ postJson(`/api/${provider}/resets/use`, { account, id }) as Promise<UseResetReply>;
 
 /** Force an immediate Claude usage poll (refresh tokens + fetch 5h/7d). */
 export const refreshClaudeUsage = () => postJson("/api/claude/refresh", {});

@@ -29,11 +29,19 @@ assignable: boolean | null, error: string | null, stale: boolean | null, lastUpd
  */
 fable: ClaudeUsageWindow | null, spend: ClaudeSpend | null, 
 /**
- * Usage resets left on the account. Codex: its banked rate-limit reset credits.
- * Claude: the resets left on its reset grants, summed (`None` while it holds no
+ * Usage resets left on the account that clear the all-models limit. Codex: its banked
+ * rate-limit reset credits. Claude: the resets left on its grants that clear the
+ * all-models weekly (or five-hour) window, summed (`None` while it holds no such
  * grant). `None` when usage is unavailable.
  */
 resetCredits: bigint | null, 
+/**
+ * Claude only: the resets left on its grants that clear only a model-scoped limit
+ * (today the Fable weekly limit), summed. Kept apart from `reset_credits` because such a
+ * reset does not free an account that is at its all-models cap. `None` with no such
+ * grant.
+ */
+fableResetCredits: bigint | null, 
 /**
  * Claude only: one line per reset grant (what it clears, how many are left, until when,
  * and why it cannot be used now), for the count's tooltip. `None` with no grant.

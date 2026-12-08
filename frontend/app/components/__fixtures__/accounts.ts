@@ -59,9 +59,12 @@ export function makeClaudeAccounts(now: number): ClaudeUsage[] {
       fiveHour: { pct: 42, resetsAt: at(2 * HOUR + 15 * MINUTE) },
       sevenDay: { pct: 61, resetsAt: at(76 * HOUR) },
       fable: { pct: 8, resetsAt: at(76 * HOUR) },
-      // A Claude account with reset grants: the count, and one tooltip line per grant.
-      resetCredits: 2n,
-      resetDetail: "Weekly reset: 1 of 1 left, until 2026-07-30\n5-hour reset: 1 of 2 left",
+      // A Claude account with reset grants: the all-models count, the Fable-only count, and one
+      // tooltip line per grant.
+      resetCredits: 1n,
+      fableResetCredits: 1n,
+      resetDetail:
+        "One full limit reset (July 2026): 1 of 1 left, until 2026-07-30\nNew model launch: one Fable reset: 1 of 1 left, until 2026-10-09",
     }),
     makeUsage({
       email: "sam@example.com",

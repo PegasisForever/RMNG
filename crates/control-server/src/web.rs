@@ -135,6 +135,11 @@ pub fn router(app: App) -> Router {
         .route("/api/claude/swap", post(claude_swap))
         .route("/api/claude/delete", post(claude_delete))
         .route("/api/claude/rotate", post(claude_rotate))
+        // An account's usage resets: list them live, and use one by id.
+        .route("/api/claude/resets", get(claude_resets))
+        .route("/api/claude/resets/use", post(claude_reset_use))
+        .route("/api/codex/resets", get(codex_resets))
+        .route("/api/codex/resets/use", post(codex_reset_use))
         .route("/api/codex/refresh", post(codex_refresh))
         .route("/api/codex/swap", post(codex_swap))
         .route("/api/codex/delete", post(codex_delete))
@@ -2437,6 +2442,94 @@ async fn claude_delete(State(app): State<App>, Json(req): Json<AccountRef>) -> J
 async fn claude_rotate(State(app): State<App>) -> Json<serde_json::Value> {
     crate::claude::rotate_once(&app).await;
     Json(json!({ "ok": true }))
+}
+
+// --- Usage resets (both providers) ------------------------------------------
+
+#[derive(Deserialize)]
+struct ResetsQuery {
+    account: String,
+}
+
+#[derive(Deserialize)]
+struct UseResetReq {
+    account: String,
+    /// The reset's id, as `GET /api/{claude,codex}/resets` lists it.
+    id: String,
+}
+
+/// 404 for an email with no imported account on this side, else `None`.
+fn unknown_account(
+    known: bool,
+    provider: &str,
+    email: &str,
+) -> Option<(StatusCode, Json<serde_json::Value>)> {
+    (!known).then(|| {
+        err_json(
+            StatusCode::NOT_FOUND,
+            format!("no imported {provider} account {email}"),
+        )
+    })
+}
+
+/// `GET /api/claude/resets?account=<email>` — every reset grant the account holds, read live
+/// from Anthropic. 502 when Anthropic cannot be read.
+async fn claude_resets(State(app): State<App>, Query(q): Query<ResetsQuery>) -> JsonResult {
+    let email = q.account.trim();
+    if let Some(e) = unknown_account(app.claude.get_by_email(email).is_some(), "Claude", email) {
+        return Err(e);
+    }
+    let r = crate::claude::list_resets(&app, email)
+        .await
+        .map_err(|e| err_json(StatusCode::BAD_GATEWAY, format!("{e:#}")))?;
+    Ok(Json(json!(r)))
+}
+
+/// `POST /api/claude/resets/use` `{ account, id }` — use one reset of grant `id`. 200 with
+/// `ok: false` when Anthropic refused it (the reply says why); 502 when it could not be asked.
+async fn claude_reset_use(State(app): State<App>, Json(req): Json<UseResetReq>) -> JsonResult {
+    let email = req.account.trim();
+    if let Some(e) = unknown_account(app.claude.get_by_email(email).is_some(), "Claude", email) {
+        return Err(e);
+    }
+    let r = crate::claude::use_reset(&app, email, req.id.trim())
+        .await
+        .map_err(|e| err_json(StatusCode::BAD_GATEWAY, format!("{e:#}")))?;
+    Ok(Json(json!(r)))
+}
+
+/// `GET /api/codex/resets?account=<email>` — the account's reset credits, as one reset with
+/// id `credit` (or none), read live.
+async fn codex_resets(State(app): State<App>, Query(q): Query<ResetsQuery>) -> JsonResult {
+    let email = q.account.trim();
+    if let Some(e) = unknown_account(app.codex.get_by_email(email).is_some(), "Codex", email) {
+        return Err(e);
+    }
+    let r = crate::codex::list_resets(&app, email)
+        .await
+        .map_err(|e| err_json(StatusCode::BAD_GATEWAY, format!("{e:#}")))?;
+    Ok(Json(json!(r)))
+}
+
+/// `POST /api/codex/resets/use` `{ account, id: "credit" }` — spend one reset credit.
+async fn codex_reset_use(State(app): State<App>, Json(req): Json<UseResetReq>) -> JsonResult {
+    let email = req.account.trim();
+    if let Some(e) = unknown_account(app.codex.get_by_email(email).is_some(), "Codex", email) {
+        return Err(e);
+    }
+    if req.id.trim() != crate::codex::CREDIT_ID {
+        return Err(err_json(
+            StatusCode::BAD_REQUEST,
+            format!(
+                "a Codex account has one reset, id \"{}\"",
+                crate::codex::CREDIT_ID
+            ),
+        ));
+    }
+    let r = crate::codex::use_reset(&app, email, req.id.trim())
+        .await
+        .map_err(|e| err_json(StatusCode::BAD_GATEWAY, format!("{e:#}")))?;
+    Ok(Json(json!(r)))
 }
 
 // --- Codex accounts --------------------------------------------------------

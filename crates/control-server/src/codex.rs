@@ -370,6 +370,10 @@ struct RawRateLimit {
 struct RawResetCredits {
     #[serde(default)]
     available_count: Option<i64>,
+    /// How many of them can be used right now (seen 2026-12-08: 1 available, 0 applicable,
+    /// on an account at 85% weekly). Absent on older replies.
+    #[serde(default)]
+    applicable_available_count: Option<i64>,
 }
 #[derive(Deserialize)]
 struct RawUsage {
@@ -499,6 +503,7 @@ fn to_usage(acct: &StoredCodexAccount, raw: RawUsage) -> ClaudeUsage {
         fable: None, // Fable is a Claude-model limit; never present for Codex.
         spend: None,
         reset_credits,
+        fable_reset_credits: None,
         reset_detail: None,
     }
 }
@@ -518,6 +523,7 @@ fn codex_base(acct: &StoredCodexAccount) -> ClaudeUsage {
         fable: None,
         spend: None,
         reset_credits: None,
+        fable_reset_credits: None,
         reset_detail: None,
     }
 }
@@ -788,6 +794,96 @@ async fn poll_inner(app: &App) -> Result<bool> {
     Ok(any429)
 }
 
+/// `email`'s reset credits as one reset (`GET /api/codex/resets`), read live. Codex has no
+/// grants, only a count, so the list holds one entry (id [`CREDIT_ID`]) or none.
+pub async fn list_resets(app: &App, email: &str) -> Result<wire::AccountResets> {
+    let (fresh, rotated) = fresh_access_token(app, email).await?;
+    if rotated {
+        push_stale_tokens_for::<CodexPool>(app, Some(&fresh.email)).await;
+    }
+    let raw = fetch_usage(&app.http, &fresh.access_token, &fresh.account_id).await?;
+    Ok(wire::AccountResets {
+        email: fresh.email,
+        provider: wire::Provider::Codex,
+        resets: credit_resets(raw.rate_limit_reset_credits.as_ref()),
+    })
+}
+
+/// The id of the one Codex reset: its pool of reset credits.
+pub const CREDIT_ID: &str = "credit";
+
+fn credit_resets(c: Option<&RawResetCredits>) -> Vec<wire::UsageReset> {
+    let Some(c) = c else { return Vec::new() };
+    let left = c.available_count.unwrap_or(0).max(0);
+    let applicable = c.applicable_available_count.unwrap_or(left);
+    let unavailable_reason = if left == 0 {
+        Some("none_left".to_string())
+    } else if applicable <= 0 {
+        Some("not_applicable".to_string())
+    } else {
+        None
+    };
+    vec![wire::UsageReset {
+        id: CREDIT_ID.into(),
+        label: "Rate-limit reset credit".into(),
+        scope: wire::ResetScope::All,
+        left,
+        total: None,
+        ends_at: None,
+        clears: vec!["seven_day".into()],
+        usable_now: unavailable_reason.is_none(),
+        unavailable_reason,
+    }]
+}
+
+/// Spend one reset credit on `email`, because the operator asked
+/// (`POST /api/codex/resets/use`). Sets no mark, as on the Claude side.
+pub async fn use_reset(app: &App, email: &str, id: &str) -> Result<wire::UseResetReply> {
+    if id != CREDIT_ID {
+        bail!("a Codex account has one reset, id \"{CREDIT_ID}\", not \"{id}\"");
+    }
+    let (fresh, rotated) = fresh_access_token(app, email).await?;
+    if rotated {
+        push_stale_tokens_for::<CodexPool>(app, Some(&fresh.email)).await;
+    }
+    let req_id = new_request_id();
+    let outcome = consume_reset(&app.http, &fresh.access_token, &fresh.account_id, &req_id).await?;
+    let result = match &outcome {
+        ConsumeOutcome::Reset => "reset".to_string(),
+        ConsumeOutcome::NothingToReset => "nothingToReset".to_string(),
+        ConsumeOutcome::NoCredit => "noCredit".to_string(),
+        ConsumeOutcome::AlreadyRedeemed => "alreadyRedeemed".to_string(),
+        ConsumeOutcome::Unknown(code) => code.clone(),
+    };
+    tracing::info!("codex reset: operator used a credit on {email}: {result}");
+    let ok = outcome == ConsumeOutcome::Reset;
+    let mut resets_left = None;
+    if ok {
+        match fetch_usage(&app.http, &fresh.access_token, &fresh.account_id).await {
+            Ok(raw) => {
+                let mut u = to_usage(&fresh, raw);
+                u.assignable = Some(true);
+                resets_left = u.reset_credits;
+                app.codex
+                    .last_good
+                    .lock()
+                    .unwrap()
+                    .insert(fresh.id.clone(), u.clone());
+                crate::clone_ops::replace_one_view(app, u);
+            }
+            Err(e) => tracing::warn!(
+                "codex reset: reading {email}'s usage after the reset failed: {e:#} (the next poll shows it)"
+            ),
+        }
+    }
+    Ok(wire::UseResetReply {
+        ok,
+        result,
+        reason: None,
+        resets_left,
+    })
+}
+
 /// Self-scheduling usage-poll loop for the Codex side. The loop is
 /// [`crate::pool::run_poller`]; this entry point is what `main.rs` spawns, and it names the
 /// poll interval this side answers to.
@@ -1028,6 +1124,24 @@ mod tests {
             assert_eq!(by_id["c1"], "a@o");
             assert_eq!(by_id["c2"], "b@o");
         }
+    }
+
+    #[test]
+    fn credits_list_as_one_reset_usable_only_when_applicable() {
+        let raw: RawUsage = serde_json::from_str(
+            r#"{"rate_limit_reset_credits":{"available_count":1,"applicable_available_count":0}}"#,
+        )
+        .unwrap();
+        let r = credit_resets(raw.rate_limit_reset_credits.as_ref());
+        assert_eq!((r.len(), r[0].id.as_str(), r[0].left), (1, CREDIT_ID, 1));
+        assert!(!r[0].usable_now);
+        assert_eq!(r[0].unavailable_reason.as_deref(), Some("not_applicable"));
+
+        let older: RawUsage =
+            serde_json::from_str(r#"{"rate_limit_reset_credits":{"available_count":2}}"#).unwrap();
+        let r = credit_resets(older.rate_limit_reset_credits.as_ref());
+        assert!(r[0].usable_now);
+        assert!(credit_resets(None).is_empty());
     }
 
     #[test]

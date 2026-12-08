@@ -50,6 +50,7 @@ pub use control::{
     ScrollMode, default_monitors,
     LinearMeta, LxcStats, MonitorSpec, MonitorState, Operation, OperationKind, OperationStatus,
     Provider, RmngClone, ScheduledMessage, UpdateStatus,
+    AccountResets, ResetScope, UsageReset, UseResetReply,
 };
 pub use exec::{ExecRequest, ExecResult};
 pub use ledger::{LedgerHit, LedgerRange, LedgerRecord, LedgerSearch};

@@ -223,6 +223,21 @@ pub(crate) fn replace_provider_views(
     }
 }
 
+/// Put one account's fresh view on screen now, in place of its old one, without waiting
+/// for the next poll pass (used after a manual reset). Does nothing when the account is no
+/// longer on screen: the next pass owns adding accounts.
+pub(crate) fn replace_one_view(app: &App, view: wire::ClaudeUsage) {
+    app.store.mutate(|s| {
+        if let Some(v) = s
+            .claude_accounts
+            .iter_mut()
+            .find(|u| u.id == view.id && u.provider == view.provider)
+        {
+            *v = view;
+        }
+    });
+}
+
 /// Accounts whose usability flipped between two published view sets, as
 /// `(email, Some(reason))` for one that just went dark and `(email, None)` for one that
 /// recovered. An account seen for the first time counts as a change only when it arrives
@@ -370,6 +385,7 @@ mod tests {
             fable: None,
             spend: None,
             reset_credits: None,
+            fable_reset_credits: None,
             reset_detail: None,
         }
     }
@@ -491,6 +507,7 @@ mod tests {
                 fable: None,
                 spend: None,
                 reset_credits: None,
+                fable_reset_credits: None,
                 reset_detail: None,
             }
         }
@@ -570,6 +587,7 @@ mod tests {
                 fable: None,
                 spend: None,
                 reset_credits: None,
+                fable_reset_credits: None,
                 reset_detail: None,
             })
             .collect();

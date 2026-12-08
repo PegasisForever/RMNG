@@ -27,6 +27,7 @@ import { ImportAccountModalContainer } from "~/components/ImportAccountModalCont
 import { ModalPlacementProvider, ModalSurfaceProvider } from "~/components/ModalShell";
 import { PortForwardModal } from "~/components/PortForwardModal";
 import { RebaseModalContainer } from "~/components/RebaseModalContainer";
+import { ResetsModalContainer } from "~/components/ResetsModalContainer";
 import { useSettingsPanel } from "~/components/useSettingsPanel";
 import { TicketModalContainer } from "~/components/TicketModalContainer";
 import { TicketPanel } from "~/components/TicketPanel";
@@ -95,7 +96,8 @@ type Dialog =
   | { kind: "account"; clone: Clone }
   | { kind: "rebase"; clone: Clone }
   | { kind: "fork"; clone: Clone }
-  | { kind: "forward"; clone: Clone };
+  | { kind: "forward"; clone: Clone }
+  | { kind: "resets"; account: ClaudeUsage };
 
 export function ControlPanelContainer({
   width,
@@ -479,6 +481,8 @@ export function ControlPanelContainer({
       }
       case "forward":
         return <PortForwardModal clone={d.clone} sshPublicHost={sshHost} onClose={closeDialog} onCopy={copyText} />;
+      case "resets":
+        return <ResetsModalContainer account={d.account} now={now} onClose={closeDialog} />;
     }
   };
   // ---- drag and drop (`./BoardDnd.tsx`) ----
@@ -558,6 +562,7 @@ export function ControlPanelContainer({
             sound={sound}
             onRefresh={() => refreshUsage().catch((e: Error) => setError(e.message))}
             onReplaceAccount={(a) => open({ kind: "import", replacing: a })}
+            onResets={(a) => open({ kind: "resets", account: a })}
           />
         );
       case "tickets":

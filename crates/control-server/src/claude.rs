@@ -422,7 +422,12 @@ fn to_usage(acct: &StoredClaudeAccount, raw: RawUsage) -> ClaudeUsage {
         seven_day: to_window(raw.seven_day),
         fable,
         spend,
-        reset_credits: resets.as_ref().and_then(|r| r.credits()),
+        reset_credits: resets
+            .as_ref()
+            .and_then(|r| r.credits(wire::ResetScope::All)),
+        fable_reset_credits: resets
+            .as_ref()
+            .and_then(|r| r.credits(wire::ResetScope::Fable)),
         reset_detail: resets.as_ref().and_then(|r| r.detail()),
     }
 }
@@ -442,6 +447,7 @@ fn claude_base(acct: &StoredClaudeAccount) -> ClaudeUsage {
         fable: None,
         spend: None,
         reset_credits: None,
+        fable_reset_credits: None,
         reset_detail: None,
     }
 }
@@ -673,6 +679,82 @@ async fn auto_reset(
         ),
         Err(e) => tracing::warn!(
             "claude auto-reset claim for {} failed: {e:#} (mark kept)",
+            acct.email
+        ),
+    }
+}
+
+/// Every reset grant `email` holds, read live from Anthropic (`GET /api/claude/resets`).
+pub async fn list_resets(app: &App, email: &str) -> Result<wire::AccountResets> {
+    let (fresh, rotated) = fresh_access_token(app, email).await?;
+    if rotated {
+        push_stale_tokens_for::<ClaudePool>(app, Some(&fresh.email)).await;
+    }
+    let raw = fetch_usage(&app.http, &fresh.access_token).await?;
+    let resets = crate::claude_reset::Status::parse(raw.cedar_ember.as_ref())
+        .map(|s| s.resets())
+        .unwrap_or_default();
+    Ok(wire::AccountResets {
+        email: fresh.email,
+        provider: wire::Provider::Claude,
+        resets,
+    })
+}
+
+/// Use one reset of grant `grant_id` on `email`, because the operator asked
+/// (`POST /api/claude/resets/use`). Unlike [`auto_reset`] it sets no mark: the mark only
+/// stops the automatic gate spending twice in one week, and the operator decides for
+/// themselves. On success the account's numbers are read again and put on screen.
+pub async fn use_reset(app: &App, email: &str, grant_id: &str) -> Result<wire::UseResetReply> {
+    let (fresh, rotated) = fresh_access_token(app, email).await?;
+    if rotated {
+        push_stale_tokens_for::<ClaudePool>(app, Some(&fresh.email)).await;
+    }
+    if fresh.org_uuid.is_empty() {
+        bail!("{email} has no organization uuid, so a reset cannot be claimed");
+    }
+    let req_id = crate::codex::new_request_id();
+    let r = crate::claude_reset::claim(
+        &app.http,
+        &fresh.access_token,
+        &fresh.org_uuid,
+        grant_id,
+        &req_id,
+    )
+    .await?;
+    let result = r.result.clone().unwrap_or_else(|| "unknown".into());
+    let ok = result == "reset";
+    tracing::info!(
+        "claude reset: operator used grant {grant_id} on {email}: {result} ({:?}, {:?} left)",
+        r.reason,
+        r.resets_left
+    );
+    if ok {
+        refresh_view(app, &fresh).await;
+    }
+    Ok(wire::UseResetReply {
+        ok,
+        result,
+        reason: r.reason,
+        resets_left: r.resets_left,
+    })
+}
+
+/// Read one account's usage again and put it on screen now, for the rotator and the card.
+async fn refresh_view(app: &App, acct: &StoredClaudeAccount) {
+    match fetch_usage(&app.http, &acct.access_token).await {
+        Ok(raw) => {
+            let mut u = to_usage(acct, raw);
+            u.assignable = Some(true);
+            app.claude
+                .last_good
+                .lock()
+                .unwrap()
+                .insert(acct.id.clone(), u.clone());
+            crate::clone_ops::replace_one_view(app, u);
+        }
+        Err(e) => tracing::warn!(
+            "claude reset: reading {}'s usage after the reset failed: {e:#} (the next poll shows it)",
             acct.email
         ),
     }
@@ -1524,6 +1606,7 @@ mod tests {
             fable: None,
             spend: None,
             reset_credits: None,
+            fable_reset_credits: None,
             reset_detail: None,
         }
     }
@@ -1750,24 +1833,27 @@ mod tests {
     #[test]
     fn exhaustion_threshold_is_80_5h_or_95_7d() {
         assert!(
-            !is_exhausted::<ClaudePool>(80.0, 0.0),
+            !is_exhausted::<ClaudePool>(Some(80.0), 0.0),
             "exactly 80% 5h is still eligible"
         );
         assert!(
-            is_exhausted::<ClaudePool>(80.1, 0.0),
+            is_exhausted::<ClaudePool>(Some(80.1), 0.0),
             "just over 80% 5h is exhausted"
         );
         assert!(
-            !is_exhausted::<ClaudePool>(0.0, 94.9),
+            !is_exhausted::<ClaudePool>(Some(0.0), 94.9),
             "under the 7d cap is eligible"
         );
         assert!(
-            is_exhausted::<ClaudePool>(0.0, 95.0),
+            is_exhausted::<ClaudePool>(Some(0.0), 95.0),
             "hitting the 7d cap is exhausted"
         );
         assert!(
-            !is_exhausted::<ClaudePool>(79.9, 94.9),
+            !is_exhausted::<ClaudePool>(Some(79.9), 94.9),
             "both under caps is eligible"
         );
+        // Ultra (no five-hour window): only the weekly cap gates.
+        assert!(!is_exhausted::<ClaudePool>(None, 94.9), "no 5h window, under the 7d cap");
+        assert!(is_exhausted::<ClaudePool>(None, 95.0), "no 5h window, at the 7d cap");
     }
 }

@@ -420,6 +420,25 @@ pub enum AccountCmd {
         #[arg(long)]
         codex: bool,
     },
+    /// List one account's usage resets, read live from its provider (the ID column is what
+    /// `use-reset` takes)
+    Resets {
+        /// Account email
+        account: String,
+        /// A Codex account instead of a Claude one
+        #[arg(long)]
+        codex: bool,
+    },
+    /// Use one usage reset on one account. A used reset does not come back
+    UseReset {
+        /// Account email
+        account: String,
+        /// The reset's id, from `rmng account resets` (`credit` for a Codex account)
+        id: String,
+        /// A Codex account instead of a Claude one
+        #[arg(long)]
+        codex: bool,
+    },
 }
 
 #[derive(Subcommand, Debug)]

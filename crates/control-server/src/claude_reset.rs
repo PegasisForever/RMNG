@@ -22,6 +22,7 @@
 
 use anyhow::{Result, bail};
 use serde::Deserialize;
+use wire::{ResetScope, UsageReset};
 
 use crate::account::FETCH_TIMEOUT;
 use crate::clone_ops::snippet;
@@ -83,6 +84,47 @@ impl Grant {
         self.clears
             .as_ref()
             .is_some_and(|c| c.iter().any(|w| w == "seven_day"))
+    }
+    /// What one use clears. A grant that clears an all-models window (`seven_day` or
+    /// `five_hour`) is [`ResetScope::All`], even when it clears the Fable window too; one
+    /// that clears only other windows is [`ResetScope::Fable`]. Measured on 2026-12-08: the
+    /// "New model launch: one Fable reset" grant clears only `seven_day_overage_included`,
+    /// which is the Fable weekly window, and the monthly full reset clears that and
+    /// `seven_day`. A grant that does not say counts as all-models, the old behaviour.
+    pub(crate) fn scope(&self) -> ResetScope {
+        match self.clears.as_deref() {
+            Some(c) if !c.is_empty() && !c.iter().any(|w| w == "seven_day" || w == "five_hour") => {
+                ResetScope::Fable
+            }
+            _ => ResetScope::All,
+        }
+    }
+    /// The grant as the reset list shows it.
+    fn view(&self) -> UsageReset {
+        let unavailable_reason = if self.paused == Some(true) {
+            Some("paused".to_string())
+        } else if self.usable_now == Some(true) {
+            None
+        } else if self.left() == 0 {
+            Some("none_left".to_string())
+        } else {
+            Some(
+                self.unavailable_reason
+                    .clone()
+                    .unwrap_or_else(|| "unavailable".into()),
+            )
+        };
+        UsageReset {
+            id: self.id.clone(),
+            label: self.name(),
+            scope: self.scope(),
+            left: self.left(),
+            total: self.resets_total.filter(|t| *t > 0),
+            ends_at: self.ends_at.clone(),
+            clears: self.clears.clone().unwrap_or_default(),
+            usable_now: unavailable_reason.is_none(),
+            unavailable_reason,
+        }
     }
     /// It can be spent on the weekly window right now.
     fn spendable_weekly(&self) -> bool {
@@ -160,11 +202,20 @@ impl Status {
             .collect()
     }
 
-    /// The resets left on all its grants; `None` with no grant (most accounts), so the card
-    /// shows nothing rather than a 0 on every account.
-    pub(crate) fn credits(&self) -> Option<i64> {
-        let g = self.grants();
+    /// The resets left on its grants of one scope; `None` with no grant of that scope (most
+    /// accounts), so the card shows nothing rather than a 0 on every account.
+    pub(crate) fn credits(&self, scope: ResetScope) -> Option<i64> {
+        let g: Vec<Grant> = self
+            .grants()
+            .into_iter()
+            .filter(|g| g.scope() == scope)
+            .collect();
         (!g.is_empty()).then(|| g.iter().map(Grant::left).sum())
+    }
+
+    /// Every grant, as the reset list shows it.
+    pub(crate) fn resets(&self) -> Vec<UsageReset> {
+        self.grants().iter().map(Grant::view).collect()
     }
 
     /// The tooltip: one line per grant. `None` with no grant.
@@ -259,7 +310,9 @@ mod tests {
             "weekly_resets_at": "2026-11-06T11:00:00+00:00", "cooldown_until": null,
             "event_props": null, "paused_held": false
         }));
-        assert_eq!(s.credits(), None);
+        assert_eq!(s.credits(ResetScope::All), None);
+        assert_eq!(s.credits(ResetScope::Fable), None);
+        assert!(s.resets().is_empty());
         assert_eq!(s.detail(), None);
         assert_eq!(s.weekly_pick(), (None, 0));
         assert!(Status::parse(Some(&serde_json::Value::Null)).is_none());
@@ -284,7 +337,8 @@ mod tests {
                 { "label": "no id: dropped" }
             ]
         }));
-        assert_eq!(s.credits(), Some(2 + 1 + 4 + 1));
+        assert_eq!(s.credits(ResetScope::All), Some(2 + 1 + 4 + 1));
+        assert_eq!(s.credits(ResetScope::Fable), None);
         assert_eq!(
             s.detail().unwrap(),
             "Full reset: 2 of 3 left, until 2026-12-30\n\
@@ -303,8 +357,50 @@ mod tests {
             { "id": "z", "resets_left": 0, "clears": ["seven_day"], "usable_now": true },
         ]}));
         assert_eq!(s.weekly_pick(), (None, 0));
-        assert_eq!(s.credits(), Some(2));
+        assert_eq!(s.credits(ResetScope::All), Some(2));
         assert!(s.detail().unwrap().starts_with("Reset: 2 left, paused"));
+    }
+
+    #[test]
+    fn a_fable_only_grant_counts_apart_and_lists_with_its_scope() {
+        // The real block of hello@talktomedi.com on 2026-12-08 (trimmed).
+        let s = status(serde_json::json!({
+            "eligible": true, "ineligible_reason": null,
+            "grants": [
+                { "id": "full-reset-2611", "label": "One full limit reset (November 2026)",
+                  "resets_total": 1, "resets_left": 0,
+                  "ends_at": "2026-12-10T22:00:00+00:00",
+                  "clears": ["seven_day", "seven_day_overage_included"],
+                  "paused": false, "usable_now": false, "type": "weekly",
+                  "unavailable_reason": "unavailable", "gives_back_weekly": false },
+                { "id": "launch-2610-fable",
+                  "label": "New model launch: one Fable reset for Max, Team Premium and Enterprise Premium",
+                  "resets_total": 1, "resets_left": 1,
+                  "ends_at": "2027-03-09T07:59:00+00:00",
+                  "clears": ["seven_day_overage_included"],
+                  "paused": false, "usable_now": true, "type": "full",
+                  "unavailable_reason": null, "gives_back_weekly": true }
+            ]
+        }));
+        assert_eq!(s.credits(ResetScope::All), Some(0));
+        assert_eq!(s.credits(ResetScope::Fable), Some(1));
+        // The Fable one never answers the weekly gate.
+        assert_eq!(s.weekly_pick(), (None, 0));
+        let r = s.resets();
+        assert_eq!(r.len(), 2);
+        assert_eq!(
+            (r[0].scope, r[0].left, r[0].usable_now),
+            (ResetScope::All, 0, false)
+        );
+        assert_eq!(r[0].unavailable_reason.as_deref(), Some("none_left"));
+        assert_eq!(r[0].ends_at.as_deref(), Some("2026-12-10T22:00:00+00:00"));
+        assert_eq!(
+            (r[1].id.as_str(), r[1].scope),
+            ("launch-2610-fable", ResetScope::Fable)
+        );
+        assert_eq!((r[1].left, r[1].total, r[1].usable_now), (1, Some(1), true));
+        assert_eq!(r[1].unavailable_reason, None);
+        assert_eq!(r[1].clears, vec!["seven_day_overage_included".to_string()]);
     }
 
     #[test]

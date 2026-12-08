@@ -391,6 +391,73 @@ pub async fn account(client: &Client, cmd: &AccountCmd, json: bool) -> Result<u8
             codex,
         } => account_swap(client, clone, account, *codex, json).await,
         AccountCmd::Rm { account, codex } => account_rm(client, account, *codex, json).await,
+        AccountCmd::Resets { account, codex } => {
+            let r = client.resets(*codex, account).await?;
+            if json {
+                emit_json(&r)?;
+                return Ok(0);
+            }
+            if r.resets.is_empty() {
+                println!("{account} has no usage resets");
+                return Ok(0);
+            }
+            let rows: Vec<Vec<String>> = r
+                .resets
+                .iter()
+                .map(|x| {
+                    vec![
+                        x.id.clone(),
+                        match x.scope {
+                            wire::ResetScope::All => "all".into(),
+                            wire::ResetScope::Fable => "fable".into(),
+                        },
+                        match x.total {
+                            Some(t) => format!("{}/{t}", x.left),
+                            None => x.left.to_string(),
+                        },
+                        if x.usable_now {
+                            "yes".into()
+                        } else {
+                            format!("no ({})", x.unavailable_reason.as_deref().unwrap_or("?"))
+                        },
+                        x.ends_at
+                            .as_deref()
+                            .map(|e| e.get(0..10).unwrap_or(e))
+                            .unwrap_or("")
+                            .to_string(),
+                        x.label.clone(),
+                    ]
+                })
+                .collect();
+            print!(
+                "{}",
+                table(&["ID", "SCOPE", "LEFT", "USABLE", "ENDS", "LABEL"], &rows)
+            );
+            Ok(0)
+        }
+        AccountCmd::UseReset { account, id, codex } => {
+            let r = client.use_reset(*codex, account, id).await?;
+            if json {
+                emit_json(&r)?;
+            } else if r.ok {
+                let left = r
+                    .resets_left
+                    .map(|n| format!(" ({n} left)"))
+                    .unwrap_or_default();
+                println!("reset {id} used on {account}{left}");
+            } else {
+                let why = r
+                    .reason
+                    .as_deref()
+                    .map(|w| format!(": {w}"))
+                    .unwrap_or_default();
+                eprintln!(
+                    "{account}: reset {id} not used, the provider said {}{why}",
+                    r.result
+                );
+            }
+            Ok(if r.ok { 0 } else { 1 })
+        }
         AccountCmd::Ls { provider } => {
             let st = client.state().await?;
             // `claude_accounts` holds BOTH providers' rows, tagged by `provider`.
@@ -409,10 +476,13 @@ pub async fn account(client: &Client, cmd: &AccountCmd, json: bool) -> Result<u8
                 emit_json(&accounts)?;
                 return Ok(0);
             }
+            // No account has reported a five-hour window since Claude Ultra and Codex Pro
+            // dropped it, so its two columns show only while one does.
+            let five = accounts.iter().any(|a| a.five_hour.is_some());
             let rows: Vec<Vec<String>> = accounts
                 .iter()
                 .map(|account| {
-                    vec![
+                    let mut row = vec![
                         account.email.clone(),
                         match account.provider {
                             Some(Provider::Codex) => "codex".into(),
@@ -430,29 +500,42 @@ pub async fn account(client: &Client, cmd: &AccountCmd, json: bool) -> Result<u8
                             .unwrap_or_default(),
                         pct(&account.seven_day),
                         pct(&account.fable),
+                        reset_counts(account.reset_credits, account.fable_reset_credits),
                         account.error.clone().unwrap_or_default(),
-                    ]
+                    ];
+                    if !five {
+                        row.drain(3..5);
+                    }
+                    row
                 })
                 .collect();
-            print!(
-                "{}",
-                table(
-                    &[
-                        "EMAIL",
-                        "PROVIDER",
-                        "ASSIGNABLE",
-                        "5H",
-                        "5H-RESETS",
-                        "7D",
-                        "FABLE",
-                        "ERROR",
-                    ],
-                    &rows,
-                )
-            );
+            let mut head = vec![
+                "EMAIL",
+                "PROVIDER",
+                "ASSIGNABLE",
+                "5H",
+                "5H-RESETS",
+                "7D",
+                "FABLE",
+                "RESETS",
+                "ERROR",
+            ];
+            if !five {
+                head.drain(3..5);
+            }
+            print!("{}", table(&head, &rows));
             Ok(0)
         }
     }
+}
+
+/// The RESETS cell: all-models resets left, then `F<n>` for the Fable-only ones ("1 F1").
+fn reset_counts(all: Option<i64>, fable: Option<i64>) -> String {
+    [all.map(|n| n.to_string()), fable.map(|n| format!("F{n}"))]
+        .into_iter()
+        .flatten()
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 pub async fn op_ls(client: &Client, json: bool) -> Result<u8> {

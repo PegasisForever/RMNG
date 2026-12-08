@@ -402,6 +402,35 @@ impl Client {
             .await
     }
 
+    /// Every usage reset one account holds, read live from its provider.
+    /// `GET /api/{claude,codex}/resets?account=<email>`.
+    pub async fn resets(&self, codex: bool, account: &str) -> Result<wire::AccountResets> {
+        let side = if codex { "codex" } else { "claude" };
+        let resp = self
+            .http
+            .get(format!("{}/api/{side}/resets", self.base))
+            .query(&[("account", account)])
+            .send()
+            .await?;
+        Ok(Self::check(resp).await?.json().await?)
+    }
+
+    /// Use one reset (`id`, as [`Client::resets`] lists it) on one account.
+    /// `POST /api/{claude,codex}/resets/use`.
+    pub async fn use_reset(
+        &self,
+        codex: bool,
+        account: &str,
+        id: &str,
+    ) -> Result<wire::UseResetReply> {
+        let side = if codex { "codex" } else { "claude" };
+        self.post_json(
+            &format!("/api/{side}/resets/use"),
+            &json!({ "account": account, "id": id }),
+        )
+        .await
+    }
+
     /// The redacted server config (presets, account groups, docker settings — no secrets).
     pub async fn config(&self) -> Result<AppConfigRedacted> {
         self.get_json("/api/config").await

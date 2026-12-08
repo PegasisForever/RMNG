@@ -467,15 +467,88 @@ pub struct ClaudeUsage {
     pub fable: Option<ClaudeUsageWindow>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub spend: Option<ClaudeSpend>,
-    /// Usage resets left on the account. Codex: its banked rate-limit reset credits.
-    /// Claude: the resets left on its reset grants, summed (`None` while it holds no
+    /// Usage resets left on the account that clear the all-models limit. Codex: its banked
+    /// rate-limit reset credits. Claude: the resets left on its grants that clear the
+    /// all-models weekly (or five-hour) window, summed (`None` while it holds no such
     /// grant). `None` when usage is unavailable.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reset_credits: Option<i64>,
+    /// Claude only: the resets left on its grants that clear only a model-scoped limit
+    /// (today the Fable weekly limit), summed. Kept apart from `reset_credits` because such a
+    /// reset does not free an account that is at its all-models cap. `None` with no such
+    /// grant.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fable_reset_credits: Option<i64>,
     /// Claude only: one line per reset grant (what it clears, how many are left, until when,
     /// and why it cannot be used now), for the count's tooltip. `None` with no grant.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reset_detail: Option<String>,
+}
+
+/// What a usage reset clears.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "lowercase")]
+#[ts(export, export_to = "../../../frontend/app/lib/wire/")]
+pub enum ResetScope {
+    /// The all-models limit (Claude `seven_day` / `five_hour`, every Codex credit). Some
+    /// grants of this kind clear the Fable limit too.
+    All,
+    /// Only a model-scoped limit (today the Claude Fable weekly limit).
+    Fable,
+}
+
+/// One usage reset an account holds, as `GET /api/{claude,codex}/resets` lists it. A Claude
+/// account holds one per reset grant; a Codex account holds at most one, its pool of banked
+/// reset credits (id `credit`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export, export_to = "../../../frontend/app/lib/wire/")]
+pub struct UsageReset {
+    /// The id to pass to `POST /api/{claude,codex}/resets/use`.
+    pub id: String,
+    /// What the provider calls it, e.g. "One full limit reset (November 2026)".
+    pub label: String,
+    pub scope: ResetScope,
+    /// Resets left on it.
+    pub left: i64,
+    /// Resets it started with, when the provider says.
+    pub total: Option<i64>,
+    /// ISO time after which it is gone, when the provider says.
+    pub ends_at: Option<String>,
+    /// The provider's names for the windows one use clears (`seven_day`,
+    /// `seven_day_overage_included`, ...).
+    pub clears: Vec<String>,
+    /// The provider says one can be used right now.
+    pub usable_now: bool,
+    /// Why it cannot be used now (`cooldown`, `needs_limit`, `paused`, ...), when it cannot.
+    pub unavailable_reason: Option<String>,
+}
+
+/// The reply of `GET /api/{claude,codex}/resets`: every reset one account holds, read live.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export, export_to = "../../../frontend/app/lib/wire/")]
+pub struct AccountResets {
+    pub email: String,
+    pub provider: Provider,
+    pub resets: Vec<UsageReset>,
+}
+
+/// The reply of `POST /api/{claude,codex}/resets/use`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export, export_to = "../../../frontend/app/lib/wire/")]
+pub struct UseResetReply {
+    /// True when the provider cleared the limit.
+    pub ok: bool,
+    /// The provider's answer: Claude `reset`, `already_used`, `not_limited`, `cooldown`,
+    /// `ineligible`, `unavailable`; Codex `reset`, `nothingToReset`, `noCredit`,
+    /// `alreadyRedeemed`.
+    pub result: String,
+    /// The provider's reason, when it gave one.
+    pub reason: Option<String>,
+    /// Resets left on that reset after the use, when the provider says.
+    pub resets_left: Option<i64>,
 }
 
 /// One recorded auto-consumed (or reserved) usage reset, Codex or Claude (each side keeps
@@ -946,6 +1019,7 @@ mod tests {
                 fable: None,
                 spend: None,
                 reset_credits: Some(3),
+                fable_reset_credits: Some(1),
                 reset_detail: None,
             }],
             ..Default::default()

@@ -57,6 +57,8 @@ $RMNG_CONTROL_URL` hint.
 | `op wait` | the terminal `Operation` |
 | `op ls` | `Operation[]` |
 | `account ls` | `ClaudeUsage[]` |
+| `account resets` | `AccountResets` (`{email, provider, resets: UsageReset[]}`) |
+| `account use-reset` | `UseResetReply` (`{ok, result, reason, resetsLeft}`) |
 | `session ls` | `{ sessions: AgentSession[] }` |
 | `session tail` | `{ session, records }`. With `--follow`: one `{event, data}` object per line (see `session tail` below) |
 | `session send`, `session keys` | `{ ok, via }` / `{ ok: true }` |
@@ -282,7 +284,9 @@ Put a clone on the operator's screen in the web app (`POST /api/activate`); `--n
 ### `rmng account ls [--provider claude|codex]`
 
 Read-only listing of imported accounts and usage windows: `EMAIL PROVIDER ASSIGNABLE 5H
-5H-RESETS 7D FABLE ERROR`. Both providers by default; `--provider` filters to one.
+5H-RESETS 7D FABLE RESETS ERROR`. The two 5H columns show only while some account reports a
+five-hour window (Claude Ultra and Codex Pro report none). `RESETS` is the all-models resets left,
+then `F<n>` for the Fable-only ones (`1 F1`). Both providers by default; `--provider` filters to one.
 
 `--json` emits a flat `ClaudeUsage[]` (both providers in one array, tagged by `provider`; a row
 written before that field existed has none, which means Claude). Each row's `id` is
@@ -303,6 +307,19 @@ nothing restarts, because the agents re-read those files per request.
 Delete an imported account by email. Refused (`400`) while any clone is explicitly **pinned** to
 it — that pin is an operator decision, not a rotation, so it is never silently undone. Clones on
 `auto` or a pool are moved to another account first; the reply's `moved` lists them.
+
+### `rmng account resets <ACCOUNT> [--codex]`
+
+List one account's usage resets, read live from its provider (`GET /api/{claude,codex}/resets`):
+`ID SCOPE LEFT USABLE ENDS LABEL`. `SCOPE` is `all` (clears the all-models limit, and on Claude
+the monthly full reset clears Fable too) or `fable` (clears only the Fable limit). A Codex account
+has at most one row, id `credit`.
+
+### `rmng account use-reset <ACCOUNT> <ID> [--codex]`
+
+Use one reset on one account (`POST /api/{claude,codex}/resets/use`). A used reset does not come
+back. Exit 0 when the provider cleared the limit, 1 when it refused (its answer goes to stderr:
+`not_limited`, `cooldown`, `nothingToReset`, ...).
 
 ### `rmng op ls`
 

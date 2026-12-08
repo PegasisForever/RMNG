@@ -156,19 +156,22 @@ pub(crate) trait PoolProvider: 'static {
     /// rate-limited it.
     fn poll(app: &App) -> impl Future<Output = Result<bool>> + Send;
 
-    /// Whether these windows leave no usable headroom.
-    fn exhausted(five_pct: f64, seven_pct: f64) -> bool;
+    /// Whether these windows leave no usable headroom. `five_pct` is `None` when the
+    /// account reports no five-hour window: Codex never does, and since 2026-10-30 Claude
+    /// Ultra (the old Max 20x) does not either.
+    fn exhausted(five_pct: Option<f64>, seven_pct: f64) -> bool;
     /// (headroom score, eligible) for an account with these windows.
-    fn score_weigh(five_pct: f64, seven_pct: f64) -> (f64, bool);
-    /// The window spread-balancing compares (5h for Claude, 7d for Codex).
-    fn spread_pct(five_pct: f64, seven_pct: f64) -> f64;
+    fn score_weigh(five_pct: Option<f64>, seven_pct: f64) -> (f64, bool);
+    /// The window spread-balancing compares (5h for Claude when it has one, else 7d).
+    fn spread_pct(five_pct: Option<f64>, seven_pct: f64) -> f64;
 }
 
 /// Latest usage windows for one imported account. Sides without a window leave it
-/// empty (Codex has no five-hour window); unknown emails read as all-empty.
+/// empty (Codex and Claude Ultra have no five-hour window); unknown emails read as
+/// all-empty.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct UsageSnapshot {
-    pub five_pct: f64,
+    pub five_pct: Option<f64>,
     pub seven_pct: f64,
     pub five_reset: Option<i64>,
     pub seven_reset: Option<i64>,
@@ -181,7 +184,10 @@ fn snapshot_of(
     five: Option<(f64, Option<&str>)>,
     seven: Option<(f64, Option<&str>)>,
 ) -> UsageSnapshot {
-    let (five_pct, five_reset) = five.unwrap_or((0.0, None));
+    let (five_pct, five_reset) = match five {
+        Some((pct, reset)) => (Some(pct), reset),
+        None => (None, None),
+    };
     let (seven_pct, seven_reset) = seven.unwrap_or((0.0, None));
     UsageSnapshot {
         five_pct,
@@ -238,16 +244,18 @@ impl PoolProvider for ClaudePool {
         crate::claude::poll_once(app).await
     }
 
-    fn exhausted(five_pct: f64, seven_pct: f64) -> bool {
-        (100.0 - five_pct) < SESSION_HEADROOM_PCT || seven_pct >= SEVEN_DAY_CAP_PCT
+    // With a five-hour window, it gates and ranks; without one (Ultra), the weekly window
+    // does both, exactly as on the Codex side.
+    fn exhausted(five_pct: Option<f64>, seven_pct: f64) -> bool {
+        five_pct.is_some_and(|f| (100.0 - f) < SESSION_HEADROOM_PCT)
+            || seven_pct >= SEVEN_DAY_CAP_PCT
     }
-    fn score_weigh(five_pct: f64, seven_pct: f64) -> (f64, bool) {
-        let headroom = (100.0 - five_pct) / 100.0;
-        let eligible = (100.0 - five_pct) >= SESSION_HEADROOM_PCT && seven_pct < SEVEN_DAY_CAP_PCT;
-        (headroom, eligible)
+    fn score_weigh(five_pct: Option<f64>, seven_pct: f64) -> (f64, bool) {
+        let headroom = (100.0 - five_pct.unwrap_or(seven_pct)) / 100.0;
+        (headroom, !Self::exhausted(five_pct, seven_pct))
     }
-    fn spread_pct(five_pct: f64, _seven_pct: f64) -> f64 {
-        five_pct
+    fn spread_pct(five_pct: Option<f64>, seven_pct: f64) -> f64 {
+        five_pct.unwrap_or(seven_pct)
     }
 }
 
@@ -298,13 +306,13 @@ impl PoolProvider for CodexPool {
         crate::codex::poll_once(app).await
     }
 
-    fn exhausted(_five_pct: f64, seven_pct: f64) -> bool {
+    fn exhausted(_five_pct: Option<f64>, seven_pct: f64) -> bool {
         seven_pct >= SEVEN_DAY_CAP_PCT
     }
-    fn score_weigh(_five_pct: f64, seven_pct: f64) -> (f64, bool) {
+    fn score_weigh(_five_pct: Option<f64>, seven_pct: f64) -> (f64, bool) {
         ((100.0 - seven_pct) / 100.0, seven_pct < SEVEN_DAY_CAP_PCT)
     }
-    fn spread_pct(_five_pct: f64, seven_pct: f64) -> f64 {
+    fn spread_pct(_five_pct: Option<f64>, seven_pct: f64) -> f64 {
         seven_pct
     }
 }
@@ -425,7 +433,7 @@ fn score_accounts<P: PoolProvider>(app: &App) -> Vec<Scored> {
             let (five, seven) = snaps
                 .get(&email)
                 .map(|s| (s.five_pct, s.seven_pct))
-                .unwrap_or((0.0, 0.0));
+                .unwrap_or((None, 0.0));
             let (headroom_raw, eligible) = P::score_weigh(five, seven);
             let headroom = clamp01(headroom_raw);
             // reset-soon term omitted (ISO reset parsing TODO) → 0.
@@ -560,7 +568,7 @@ fn clone_loads<P: PoolProvider>(app: &App) -> HashMap<String, u32> {
 #[derive(Debug, Clone)]
 pub(crate) struct RotationCandidate {
     pub(crate) email: String,
-    pub(crate) five_pct: f64,
+    pub(crate) five_pct: Option<f64>,
     pub(crate) seven_pct: f64,
     pub(crate) five_reset: Option<i64>,
     pub(crate) seven_reset: Option<i64>,
@@ -589,7 +597,7 @@ fn rotation_candidates<P: PoolProvider>(app: &App, members: &[GroupMember]) -> V
 
 /// Whether an account is out of usable headroom. Pure decision (see [`exhausted`] for
 /// the store-backed wrapper); the provider decides which windows gate.
-pub(crate) fn is_exhausted<P: PoolProvider>(five: f64, seven: f64) -> bool {
+pub(crate) fn is_exhausted<P: PoolProvider>(five: Option<f64>, seven: f64) -> bool {
     P::exhausted(five, seven)
 }
 
@@ -598,7 +606,7 @@ fn exhausted<P: PoolProvider>(app: &App, email: &str) -> bool {
     let (five, seven) = P::snapshots(app)
         .get(email)
         .map(|s| (s.five_pct, s.seven_pct))
-        .unwrap_or((0.0, 0.0));
+        .unwrap_or((None, 0.0));
     is_exhausted::<P>(five, seven)
 }
 
@@ -686,7 +694,7 @@ fn saturated_rank(candidate: &RotationCandidate, load: u32) -> (u8, u8, i64, u32
     let (reset, pct) = if seven_capped {
         (candidate.seven_reset, candidate.seven_pct)
     } else {
-        (candidate.five_reset, candidate.five_pct)
+        (candidate.five_reset, candidate.five_pct.unwrap_or(0.0))
     };
     let (missing, reset) = match reset {
         Some(reset) => (0, reset),
@@ -746,9 +754,9 @@ fn keep_saturated_current(current: &RotationCandidate, best: &RotationCandidate)
     } else {
         (
             current.five_reset,
-            current.five_pct,
+            current.five_pct.unwrap_or(0.0),
             best.five_reset,
-            best.five_pct,
+            best.five_pct.unwrap_or(0.0),
         )
     };
     match (current_reset, best_reset) {
@@ -1789,11 +1797,26 @@ mod tests {
     ) -> RotationCandidate {
         RotationCandidate {
             email: email.to_string(),
-            five_pct,
+            // The helper's 0% reads as "no five-hour window", as Codex and Ultra report.
+            five_pct: (five_pct != 0.0).then_some(five_pct),
             seven_pct,
             five_reset,
             seven_reset,
         }
+    }
+
+    /// Claude Ultra reports no five-hour window (since 2026-10-30): the weekly window ranks
+    /// and spreads, as on the Codex side, instead of every account tying at 0%.
+    #[test]
+    fn claude_without_a_five_hour_window_ranks_by_the_week() {
+        assert_eq!(ClaudePool::spread_pct(None, 61.0), 61.0);
+        assert_eq!(ClaudePool::spread_pct(Some(12.0), 61.0), 12.0);
+        let (busy, busy_ok) = ClaudePool::score_weigh(None, 90.0);
+        let (idle, idle_ok) = ClaudePool::score_weigh(None, 10.0);
+        assert!(idle > busy && busy_ok && idle_ok);
+        assert!(!ClaudePool::score_weigh(None, 95.0).1);
+        // A five-hour window, when there is one, still ranks and gates.
+        assert!(!ClaudePool::score_weigh(Some(85.0), 10.0).1);
     }
 
     #[test]
@@ -2024,10 +2047,10 @@ mod tests {
     /// belongs to. Claude's extra five-hour rule is its own constant and stays with it.
     #[test]
     fn the_weekly_cap_is_the_same_for_both_sides() {
-        assert!(!is_exhausted::<ClaudePool>(0.0, 94.9));
-        assert!(is_exhausted::<ClaudePool>(0.0, 95.0));
-        assert!(!is_exhausted::<CodexPool>(0.0, 94.9));
-        assert!(is_exhausted::<CodexPool>(0.0, 95.0));
+        assert!(!is_exhausted::<ClaudePool>(None, 94.9));
+        assert!(is_exhausted::<ClaudePool>(None, 95.0));
+        assert!(!is_exhausted::<CodexPool>(None, 94.9));
+        assert!(is_exhausted::<CodexPool>(None, 95.0));
     }
 
     // --- the "auto" pool ------------------------------------------------------
@@ -2177,6 +2200,7 @@ mod tests {
             fable: None,
             spend: None,
             reset_credits: None,
+            fable_reset_credits: None,
             reset_detail: None,
         };
         assert_eq!(row_provider(&row), ClaudePool::PROVIDER);

@@ -48,6 +48,8 @@ export interface UsageViewProps {
   onRefresh: () => void | Promise<void>;
   /** Sign in to an account that takes over from this dead one. */
   onReplaceAccount: (account: ClaudeUsage) => void;
+  /** List this account's usage resets and use one; absent: the counts are not buttons. */
+  onResets?: (account: ClaudeUsage) => void;
   /** The server's CPU, memory and disk, at the top; absent: the tool row has them. */
   server?: ServerUsage | null;
   /** One column of accounts (the rail, wide), not two. */
@@ -63,6 +65,7 @@ export function UsageView({
   sound = null,
   onRefresh,
   onReplaceAccount,
+  onResets,
   server,
   rail = false,
 }: UsageViewProps) {
@@ -128,7 +131,7 @@ export function UsageView({
                 ) : (
                   <div className={grid}>
                     {section.accounts.map((a) => (
-                      <AccountCard key={a.id} a={a} now={now} onReplace={onReplaceAccount} />
+                      <AccountCard key={a.id} a={a} now={now} onReplace={onReplaceAccount} onResets={onResets} />
                     ))}
                   </div>
                 )}
@@ -147,14 +150,19 @@ function AccountCard({
   a,
   now,
   onReplace,
+  onResets,
 }: {
   a: ClaudeUsage;
   now: number | null;
   onReplace: (account: ClaudeUsage) => void;
+  onResets?: (account: ClaudeUsage) => void;
 }) {
   const codex = a.provider === "codex";
-  /** Usage resets left: Codex's reset credits, or the resets on a Claude account's grants. */
+  /** Usage resets left that clear the all-models limit: Codex's reset credits, or the resets on
+   *  a Claude account's grants that clear its weekly window. */
   const credits = a.resetCredits != null ? Number(a.resetCredits) : null;
+  /** Claude only: the resets left that clear only the Fable limit. */
+  const fableCredits = a.fableResetCredits != null ? Number(a.fableResetCredits) : null;
   const empty = !a.fiveHour && !a.sevenDay && !a.fable;
   /** Its tokens no longer work: the sign-in button says all of it, so the server's error (the
    *  provider's own words) does not show. */
@@ -169,14 +177,13 @@ function AccountCard({
         />
         <span className={`min-w-0 flex-1 truncate text-xs font-medium ${TEXT}`}>{a.email}</span>
         {a.spend ? <span className={`shrink-0 text-[11px] tabular-nums ${TEXT_2}`}>{spendLine(a.spend)}</span> : null}
-        {credits == null ? null : (
-          <span
-            data-tip={`${credits} usage reset${credits === 1 ? "" : "s"} left`}
-            data-tip-sub={a.resetDetail ?? undefined}
-            className={`shrink-0 text-[11px] tabular-nums ${credits === 0 ? DANGER_TEXT : TEXT_2}`}
-          >
-            ⟳ {credits}
-          </span>
+        {credits == null && fableCredits == null ? null : (
+          <ResetCounts
+            all={credits}
+            fable={fableCredits}
+            detail={a.resetDetail ?? undefined}
+            onClick={onResets ? () => onResets(a) : undefined}
+          />
         )}
       </div>
       {signedOut ? (
@@ -201,6 +208,49 @@ function AccountCard({
         </div>
       )}
     </article>
+  );
+}
+
+/** The resets left: "⟳ N" for those that clear the all-models limit, "F N" for those that clear
+ *  only the Fable limit. A button that lists them when the page can (`onClick`). */
+function ResetCounts({
+  all,
+  fable,
+  detail,
+  onClick,
+}: {
+  all: number | null;
+  fable: number | null;
+  detail?: string;
+  onClick?: () => void;
+}) {
+  const plural = (n: number, what: string) => `${n} ${what} reset${n === 1 ? "" : "s"}`;
+  const tip = [all != null ? plural(all, "all-models") : null, fable != null ? plural(fable, "Fable-only") : null]
+    .filter(Boolean)
+    .join(", ");
+  const body = (
+    <>
+      {all == null ? null : <span className={all === 0 ? DANGER_TEXT : undefined}>⟳ {all}</span>}
+      {fable == null ? null : <span className="text-violet-700 dark:text-violet-300">F {fable}</span>}
+    </>
+  );
+  const cls = `flex shrink-0 items-center gap-1.5 text-[11px] tabular-nums ${TEXT_2}`;
+  const tipText = `${tip} left${onClick ? ". Click to list or use them" : ""}`;
+  return onClick ? (
+    <button
+      type="button"
+      onClick={onClick}
+      data-tip={tipText}
+      data-tip-sub={detail}
+      aria-label={`Usage resets: ${tip} left`}
+      className={`${cls} rounded px-1 hover:bg-black/5 dark:hover:bg-white/10`}
+    >
+      {body}
+    </button>
+  ) : (
+    <span data-tip={tipText} data-tip-sub={detail} className={cls}>
+      {body}
+    </span>
   );
 }
 

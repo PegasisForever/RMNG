@@ -573,7 +573,10 @@ Ports, the data directory, the clone socket and the Docker socket are constants 
 - **Claude usage resets:** a subscription can hold reset grants (Anthropic's program
   `cedar_ember`). The poller reads them with `GET https://api.anthropic.com/api/oauth/usage?cedar_ember=1`
   under Claude Code's User-Agent (any other one reads `ineligible_reason: "surface"`), and
-  publishes the resets left as `resetCredits` with one line per grant in `resetDetail`.
+  publishes the resets left as `resetCredits` (grants that clear `seven_day` or `five_hour`) and
+  `fableResetCredits` (grants that clear only other windows, today the Fable one), with one line
+  per grant in `resetDetail`. The operator lists and uses them one by one with
+  `GET /api/claude/resets` and `POST /api/claude/resets/use` (see [API.md](API.md#accounts-claude--codex)).
   Auto-use claims one with `POST /api/organizations/{org}/reset_rate_limits`
   `{program: "cedar_ember", grant_id, request_id}`, at most once per account and weekly
   window (`ControlState.claudeResetMarks`); see `control-server/src/claude_reset.rs`.
