@@ -44,7 +44,9 @@ export function arrange(lanes: Lane[], activeId: string, overId: string): Lane[]
   });
 }
 
-/** How far the pointer must travel, in px, before the columns will rearrange again.
+/** How far the pointer itself must travel, in px, before the cards (clones or tickets) will
+ *  rearrange again. `BoardDnd` reads it from the mouse or the finger, not from dnd-kit's `delta`,
+ *  which jumps by a column's scroll when the target changes.
  *
  *  Under the mouse sensor's own 5px activation distance, so it costs nothing a drag has not
  *  already paid for, and small enough that reordering still feels immediate. */

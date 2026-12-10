@@ -11,6 +11,7 @@ import {
   type CollisionDetection,
   DndContext,
   type DragEndEvent,
+  type DragMoveEvent,
   type DragOverEvent,
   DragOverlay,
   type DragStartEvent,
@@ -23,13 +24,14 @@ import {
   useSensors,
 } from "@dnd-kit/core";
 import { arrayMove, SortableContext, useSortable, verticalListSortingStrategy } from "@dnd-kit/sortable";
-import { CSS } from "@dnd-kit/utilities";
+import { CSS, getEventCoordinates } from "@dnd-kit/utilities";
 import {
   createContext,
   type CSSProperties,
   type MutableRefObject,
   type ReactNode,
   useContext,
+  useEffect,
   useRef,
   useState,
 } from "react";
@@ -53,6 +55,26 @@ type Dnd = {
 };
 
 const DndCtx = createContext<Dnd | null>(null);
+
+type Point = { x: number; y: number };
+
+/** Calls `onMove` with the pointer's place on each move of the drag that `start` began (a mouse
+ *  or a finger), in the window it began in (a pinned column's window is not this one). Returns
+ *  the function that stops it. Capture: before dnd-kit's own listeners see the move. */
+function trackPointer(start: Event | null, onMove: (at: Point) => void): () => void {
+  const view = (start?.target as Node | null)?.ownerDocument?.defaultView ?? window;
+  const move = (e: Event) => {
+    const at = getEventCoordinates(e);
+    if (at) onMove(at);
+  };
+  const opts = { capture: true, passive: true };
+  view.addEventListener("mousemove", move, opts);
+  view.addEventListener("touchmove", move, opts);
+  return () => {
+    view.removeEventListener("mousemove", move, opts);
+    view.removeEventListener("touchmove", move, opts);
+  };
+}
 
 /** The drag in progress, when the view is in a `BoardDnd`. */
 export const useBoardDnd = () => useContext(DndCtx);
@@ -108,7 +130,10 @@ export function BoardDnd({
   const surface = useModalSurface();
   const [preview, setPreview] = useState<Lane[] | null>(null);
   const [ticketPreview, setTicketPreview] = useState<string[] | null>(null);
-  const arrangedAt = useRef<{ x: number; y: number } | null>(null);
+  /** Where the pointer was at the last rearrangement, and where it is now (`trackPointer`). */
+  const arrangedAt = useRef<Point | null>(null);
+  const pointer = useRef<Point | null>(null);
+  const stopTracking = useRef<(() => void) | null>(null);
   const overlays = useRef<Overlays>({});
   const base = lanes ?? [];
   const ticketIds = tickets ?? [];
@@ -118,20 +143,43 @@ export function BoardDnd({
     useSensor(TouchSensor, { activationConstraint: { delay: 250, tolerance: 8 } }),
   );
 
+  // A drag that outlives the board (a tab change, the control panel closing) stops listening
+  useEffect(() => () => stopTracking.current?.(), []);
+
   const end = () => {
+    stopTracking.current?.();
+    stopTracking.current = null;
     arrangedAt.current = null;
+    pointer.current = null;
     setPreview(null);
     setTicketPreview(null);
     setDragId(null);
   };
 
   const onDragStart = (e: DragStartEvent) => {
+    stopTracking.current?.();
     arrangedAt.current = null;
+    pointer.current = getEventCoordinates(e.activatorEvent);
+    stopTracking.current = trackPointer(e.activatorEvent, (at) => (pointer.current = at));
     setDragId(String(e.active.id));
     navigator.vibrate?.(10);
   };
 
-  const onDragOver = (e: DragOverEvent) => {
+  /** True when the pointer itself moved since the last rearrangement (see `REARRANGE_MIN_TRAVEL`).
+   *  Not dnd-kit's `delta`: it adds the scroll of the target's scrolling column, so it jumps by
+   *  that much when the target changes between a card and its scrolled column, with the pointer
+   *  still. A rearrangement moves the cards under a still pointer, the target changes, and
+   *  without this the next one moves them back, until React stops with "Maximum update depth
+   *  exceeded". */
+  const pointerMoved = () => {
+    const since = arrangedAt.current;
+    const at = pointer.current;
+    return !since || !at || Math.hypot(at.x - since.x, at.y - since.y) >= REARRANGE_MIN_TRAVEL;
+  };
+
+  /** The cards as they would be with the dragged one dropped where it is now. On a change of
+   *  target, and on a move too: one the guard held back is made when the pointer moves on. */
+  const rearrange = (e: DragOverEvent | DragMoveEvent) => {
     if (!e.over) return;
     const activeId = String(e.active.id);
     const overId = String(e.over.id);
@@ -140,22 +188,18 @@ export function BoardDnd({
       // Over a clone column it stays where it was: the drop there makes a clone
       const overTicket = ticketIdFromDrag(overId);
       if (!overTicket && overId !== TICKET_COLUMN_ID) return;
-      setTicketPreview((prev) => {
-        const current = prev ?? ticketIds;
-        const from = current.indexOf(activeTicket);
-        const to = overTicket ? current.indexOf(overTicket) : current.length - 1;
-        return from < 0 || to < 0 || from === to ? current : arrayMove(current, from, to);
-      });
+      const current = ticketPreview ?? ticketIds;
+      const from = current.indexOf(activeTicket);
+      const to = overTicket ? current.indexOf(overTicket) : current.length - 1;
+      if (from < 0 || to < 0 || from === to || !pointerMoved()) return;
+      arrangedAt.current = pointer.current;
+      setTicketPreview(arrayMove(current, from, to));
       return;
     }
-    // Only a pointer that moved rearranges again (see `REARRANGE_MIN_TRAVEL`)
-    const { x, y } = e.delta;
-    const since = arrangedAt.current;
-    if (since && Math.hypot(x - since.x, y - since.y) < REARRANGE_MIN_TRAVEL) return;
     const from = preview ?? base;
     const next = settle(from, arrange(from, activeId, overId));
-    if (next === from) return;
-    arrangedAt.current = { x, y };
+    if (next === from || !pointerMoved()) return;
+    arrangedAt.current = pointer.current;
     setPreview(next);
   };
 
@@ -194,7 +238,8 @@ export function BoardDnd({
         sensors={sensors}
         collisionDetection={collisionDetection}
         onDragStart={onDragStart}
-        onDragOver={onDragOver}
+        onDragOver={rearrange}
+        onDragMove={rearrange}
         onDragEnd={onDragEnd}
         onDragCancel={end}
       >
