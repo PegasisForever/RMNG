@@ -591,7 +591,10 @@ Ports, the data directory, the clone socket and the Docker socket are constants 
 - **`CloneGroup`**: `name`, `accounts` (member emails). A clone bound to a group
   (`Clone.claude_group`) sticks to its account (preserving its prompt cache) until that
   account is exhausted (80% 5h or 95% 7d) or leaves the group; the 10-min rotator then
-  moves it to the least-loaded / least-used member. Selected at clone/swap time as
+  moves it to the least-loaded / least-used member. When every member is exhausted, the
+  clone stays on its account while that account is under 100% on every window; only at
+  100% does it move: to a member still under 100% if there is one, else to the member
+  that resets first. Selected at clone/swap time as
   `group:<name>`. A clone selected as `auto` rotates across all imported accounts using
   this same sticky rotation.
 

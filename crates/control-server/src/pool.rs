@@ -14,8 +14,8 @@
 //!
 //! The one deliberate unification: [`RotationCandidate`] always carries both windows and
 //! the saturated ranking is the Claude class-aware one. For Codex the five-hour window
-//! is always empty, so every saturated Codex candidate is weekly-capped and the ranking
-//! reduces exactly to the old Codex order — same behaviour, one code path.
+//! is always empty, so every saturated Codex candidate is weekly-capped and only the
+//! weekly window ranks it — one code path for both sides.
 
 use std::collections::HashMap;
 use std::future::Future;
@@ -33,6 +33,8 @@ use crate::codex::StoredCodexAccount;
 pub(crate) const AUTO: &str = "auto";
 pub(crate) const SESSION_HEADROOM_PCT: f64 = 20.0;
 pub(crate) const SEVEN_DAY_CAP_PCT: f64 = 95.0;
+/// Where the provider itself refuses requests on a window.
+pub(crate) const HARD_CAP_PCT: f64 = 100.0;
 pub(crate) const RESET_STICKY_MARGIN_SECS: i64 = 15 * 60;
 pub(crate) const UTIL_STICKY_MARGIN_PCT: f64 = 5.0;
 pub(crate) const STAGGER: Duration = Duration::from_millis(400);
@@ -678,20 +680,46 @@ fn pct_key(pct: f64) -> u32 {
     (pct.max(0.0) * 100.0).round() as u32
 }
 
+/// Whether the provider refuses this account right now: one of its windows is at 100%.
+/// The 95% weekly cap ([`SEVEN_DAY_CAP_PCT`]) and the 5h headroom rule are this server's
+/// own margins; an account past them but under 100% still serves requests.
+fn blocked(candidate: &RotationCandidate) -> bool {
+    candidate.seven_pct >= HARD_CAP_PCT
+        || candidate.five_pct.is_some_and(|five| five >= HARD_CAP_PCT)
+}
+
 /// Rank an exhausted account for the saturated fallback (every account is over a cap, but
-/// a clone still needs *some* token). The overriding goal is to land on the account that
-/// becomes usable **soonest**: an account at the 7d weekly cap is stuck until its weekly
-/// reset (days away), so it must never be preferred over an account merely over the 5h
-/// session cap (free at the next 5h reset, hours away at most). `seven_capped` is
-/// therefore the first sort key; within a class, order by the *binding* window: soonest
-/// reset, then lowest usage (the fallback when the reset timestamp is unknown), then
-/// fewest clones.
-fn saturated_rank(candidate: &RotationCandidate, load: u32) -> (u8, u8, i64, u32, u32, u32) {
-    let seven_capped = candidate.seven_pct >= SEVEN_DAY_CAP_PCT;
-    // The window that actually gates this account: the 7d window when it's weekly-capped,
-    // else the 5h session window (an exhausted, non-weekly-capped account is over the 5h
-    // cap by definition, so the 5h reset is when it frees up).
-    let (reset, pct) = if seven_capped {
+/// a clone still needs *some* token).
+///
+/// An account that still works (under 100% on every window, see [`blocked`]) always ranks
+/// before one the provider refuses. Among working accounts, one over only the 5h margin
+/// ranks before one over the weekly cap (it frees up within hours, not days), then fewest
+/// clones, then lowest usage on the binding window — the same load-first spread the normal
+/// rotation uses.
+///
+/// Among blocked accounts the goal is the one that becomes usable **soonest**: one blocked
+/// by the weekly window waits days, so one blocked only by the 5h window ranks first; within
+/// a class, order by the binding window's reset, then lowest usage (the fallback when the
+/// reset timestamp is unknown), then fewest clones.
+///
+/// Before 2026-12-13 the reset time ranked first for every exhausted account, so a clone on
+/// an account at 96% (still working) was moved onto one at 100% (refused) whenever the
+/// second one's weekly reset came sooner. CT 205 moved 17 clones that way on 2026-12-08.
+fn saturated_rank(candidate: &RotationCandidate, load: u32) -> (u8, u8, u8, i64, u32, u32, u32) {
+    let tiebreak = rand_u64() as u32;
+    if !blocked(candidate) {
+        let weekly = candidate.seven_pct >= SEVEN_DAY_CAP_PCT;
+        let pct = if weekly {
+            candidate.seven_pct
+        } else {
+            candidate.five_pct.unwrap_or(0.0)
+        };
+        return (0, weekly as u8, 0, 0, load, pct_key(pct), tiebreak);
+    }
+    // The window that blocks this account: the 7d window when it is at 100%, else the 5h
+    // window (a blocked account under 100% weekly is at 100% on the 5h window).
+    let weekly = candidate.seven_pct >= HARD_CAP_PCT;
+    let (reset, pct) = if weekly {
         (candidate.seven_reset, candidate.seven_pct)
     } else {
         (candidate.five_reset, candidate.five_pct.unwrap_or(0.0))
@@ -701,12 +729,13 @@ fn saturated_rank(candidate: &RotationCandidate, load: u32) -> (u8, u8, i64, u32
         None => (1, i64::MAX),
     };
     (
-        seven_capped as u8,
+        1,
+        weekly as u8,
         missing,
         reset,
         pct_key(pct),
         load,
-        rand_u64() as u32,
+        tiebreak,
     )
 }
 
@@ -726,25 +755,32 @@ fn best_saturated_email(
     best_saturated_candidate(candidates, used).map(|candidate| candidate.email.clone())
 }
 
-/// Keep a clone on its current (saturated) account rather than churning it — but only when
-/// the current account isn't meaningfully worse than the best. A current account stuck at
-/// the weekly cap is dropped in favour of one that frees up at the 5h reset; within the
-/// same class, keep it if its binding reset is within [`RESET_STICKY_MARGIN_SECS`] of best's
-/// (or, when resets are unknown, its usage within [`UTIL_STICKY_MARGIN_PCT`]).
+/// Keep a clone on its current (saturated) account rather than churning it.
+///
+/// While the current account still works (not [`blocked`]), the clone stays: every other
+/// account is over a cap too, so a move buys at most a few percent and always costs the
+/// clone its prompt cache. Once the current account is blocked, it moves to a best that
+/// still works. When every account is blocked, a current account blocked by the weekly
+/// window is dropped for one blocked only by the 5h window; within the same class, keep it
+/// if its binding reset is within [`RESET_STICKY_MARGIN_SECS`] of best's (or, when resets
+/// are unknown, its usage within [`UTIL_STICKY_MARGIN_PCT`]).
 fn keep_saturated_current(current: &RotationCandidate, best: &RotationCandidate) -> bool {
-    if current.email == best.email {
+    if current.email == best.email || !blocked(current) {
         return true;
     }
-    let current_capped = current.seven_pct >= SEVEN_DAY_CAP_PCT;
-    let best_capped = best.seven_pct >= SEVEN_DAY_CAP_PCT;
-    if current_capped != best_capped {
-        // Different classes: keep current only if it's the sooner-freeing (5h-only) one.
-        // `best` is the top-ranked candidate, so `best_capped` implies every account is
-        // weekly-capped; the only reachable mismatch is a weekly-capped current against a
-        // non-capped best → switch.
-        return !current_capped;
+    if !blocked(best) {
+        return false;
     }
-    let (current_reset, current_pct, best_reset, best_pct) = if current_capped {
+    let current_weekly = current.seven_pct >= HARD_CAP_PCT;
+    let best_weekly = best.seven_pct >= HARD_CAP_PCT;
+    if current_weekly != best_weekly {
+        // Different classes: keep current only if it's the sooner-freeing (5h-only) one.
+        // `best` is the top-ranked candidate, so `best_weekly` implies every account is
+        // blocked by the week; the only reachable mismatch is a weekly-blocked current
+        // against a 5h-blocked best → switch.
+        return !current_weekly;
+    }
+    let (current_reset, current_pct, best_reset, best_pct) = if current_weekly {
         (
             current.seven_reset,
             current.seven_pct,
@@ -853,7 +889,8 @@ pub(crate) fn assign_saturated_rotation<P: PoolProvider>(
 /// Rotate one pool of clones over candidate account emails `members`. Drops members
 /// that aren't imported. When at least one account is under the hard limits, clones
 /// stick to eligible accounts exactly as before. When every imported candidate is over
-/// a limit, the saturated fallback picks the account that frees up soonest.
+/// a limit, the saturated fallback keeps each clone on its account while that account
+/// still works (under 100%), and moves it only once the provider refuses it.
 async fn rotate_pool<P: PoolProvider>(
     app: &App,
     label: &str,
@@ -1922,15 +1959,115 @@ mod tests {
 
     // --- the saturated fallback ----------------------------------------------
 
+    /// The CT 205 case of 2026-12-08: every account is over the 95% cap, the clone's
+    /// account is at 96% and still works, and another account is at 100% but resets days
+    /// sooner. The clone stays: the other account refuses requests until its reset.
     #[test]
-    fn saturated_never_picks_weekly_capped_over_session_capped() {
-        // stuck@x is at the weekly cap (unusable for days) but barely touched its 5h
-        // window; soon@x is only over the 5h session cap and frees up at the next 5h reset.
-        // The clone must land on soon@x — never the account a low 5h number makes look
-        // "least used" while its weekly cap keeps it dark for days.
+    fn saturated_keeps_a_working_account_over_a_blocked_one_that_resets_sooner() {
         let candidates = [
-            rotation_candidate("stuck@x", 5.0, 97.0, Some(1_000), Some(600_000)),
-            rotation_candidate("soon@x", 85.0, 50.0, Some(2_000), Some(700_000)),
+            rotation_candidate("working@x", 0.0, 96.0, None, Some(900_000)),
+            rotation_candidate("blocked@x", 0.0, 100.0, None, Some(100_000)),
+        ];
+        let clones = [clone_host::<ClaudePool>("c1", Some("working@x"))];
+
+        let got = assign_saturated_rotation::<ClaudePool>(&clones, &candidates);
+
+        assert_eq!(got[0].1, "working@x");
+    }
+
+    /// Both over the cap, both still working: the clone stays even when the other account
+    /// resets sooner and has more room. A move would cost its prompt cache for a few percent.
+    #[test]
+    fn saturated_keeps_a_working_account_even_when_another_working_one_looks_better() {
+        let candidates = [
+            rotation_candidate("current@x", 0.0, 99.0, None, Some(900_000)),
+            rotation_candidate("roomier@x", 0.0, 95.0, None, Some(100_000)),
+        ];
+        let clones = [clone_host::<CodexPool>("c1", Some("current@x"))];
+
+        let got = assign_saturated_rotation::<CodexPool>(&clones, &candidates);
+
+        assert_eq!(got[0].1, "current@x");
+    }
+
+    /// The other side of the rule: at 100% the clone moves to an account that still works,
+    /// even one whose own reset is later.
+    #[test]
+    fn saturated_moves_a_blocked_clone_to_a_working_account() {
+        let candidates = [
+            rotation_candidate("blocked@x", 0.0, 100.0, None, Some(100_000)),
+            rotation_candidate("working@x", 0.0, 97.0, None, Some(900_000)),
+        ];
+        let clones = [clone_host::<ClaudePool>("c1", Some("blocked@x"))];
+
+        let got = assign_saturated_rotation::<ClaudePool>(&clones, &candidates);
+
+        assert_eq!(got[0].1, "working@x");
+    }
+
+    /// A clone with no account (new, or its account left the pool) lands on one that still
+    /// works, never on a blocked one that only resets sooner. The same rank feeds the
+    /// create-time pick.
+    #[test]
+    fn saturated_places_a_new_clone_on_a_working_account() {
+        let candidates = [
+            rotation_candidate("blocked@x", 0.0, 100.0, None, Some(100_000)),
+            rotation_candidate("working@x", 0.0, 98.0, None, Some(900_000)),
+        ];
+        let clones = [clone_host::<ClaudePool>("c1", None)];
+
+        let got = assign_saturated_rotation::<ClaudePool>(&clones, &candidates);
+
+        assert_eq!(got[0].1, "working@x");
+        let none = HashMap::new();
+        assert_eq!(
+            best_saturated_email(&candidates, &none).as_deref(),
+            Some("working@x")
+        );
+    }
+
+    /// Clones to place over working accounts spread by load first, as the normal rotation
+    /// does, so one account at 96% does not take every clone and block at once.
+    #[test]
+    fn saturated_spreads_new_clones_over_working_accounts() {
+        let candidates = [
+            rotation_candidate("a@x", 0.0, 96.0, None, Some(900_000)),
+            rotation_candidate("b@x", 0.0, 97.0, None, Some(900_000)),
+        ];
+        let clones = [
+            clone_host::<ClaudePool>("c1", None),
+            clone_host::<ClaudePool>("c2", None),
+        ];
+
+        let got = assign_saturated_rotation::<ClaudePool>(&clones, &candidates);
+
+        let mut picked: Vec<&str> = got.iter().map(|(_, e)| e.as_str()).collect();
+        picked.sort_unstable();
+        assert_eq!(picked, vec!["a@x", "b@x"]);
+    }
+
+    /// Among working accounts, one over only the 5h margin (free again within hours) is
+    /// placed before one over the weekly cap (days), whatever the 5h number of the second.
+    #[test]
+    fn saturated_places_on_session_capped_before_weekly_capped() {
+        let candidates = [
+            rotation_candidate("weekly@x", 5.0, 97.0, Some(1_000), Some(600_000)),
+            rotation_candidate("session@x", 85.0, 50.0, Some(2_000), Some(700_000)),
+        ];
+        let clones = [clone_host::<ClaudePool>("c1", None)];
+
+        let got = assign_saturated_rotation::<ClaudePool>(&clones, &candidates);
+
+        assert_eq!(got[0].1, "session@x");
+    }
+
+    #[test]
+    fn saturated_never_picks_weekly_blocked_over_session_blocked() {
+        // stuck@x is at 100% weekly (refused for days) but barely touched its 5h window;
+        // soon@x is at 100% only on the 5h window and frees up at the next 5h reset.
+        let candidates = [
+            rotation_candidate("stuck@x", 5.0, 100.0, Some(1_000), Some(600_000)),
+            rotation_candidate("soon@x", 100.0, 50.0, Some(2_000), Some(700_000)),
         ];
         let clones = [clone_host::<ClaudePool>("c1", Some("stuck@x"))];
 
@@ -1940,11 +2077,11 @@ mod tests {
     }
 
     #[test]
-    fn saturated_prefers_soonest_5h_reset_among_session_capped() {
-        // Both only over the 5h cap (7d has room) → soonest 5h reset frees up first.
+    fn saturated_prefers_soonest_5h_reset_among_session_blocked() {
+        // Both blocked only by the 5h window (7d has room) → soonest 5h reset frees first.
         let candidates = [
-            rotation_candidate("soon@x", 90.0, 50.0, Some(1_000), Some(700_000)),
-            rotation_candidate("late@x", 90.0, 50.0, Some(2_000), Some(700_000)),
+            rotation_candidate("soon@x", 100.0, 50.0, Some(1_000), Some(700_000)),
+            rotation_candidate("late@x", 100.0, 50.0, Some(2_000), Some(700_000)),
         ];
         let clones = [clone_host::<ClaudePool>("c1", Some("late@x"))];
 
@@ -1954,12 +2091,12 @@ mod tests {
     }
 
     #[test]
-    fn saturated_prefers_soonest_7d_reset_when_all_weekly_capped() {
-        // Everyone is weekly-capped → the binding window is 7d; soonest weekly reset wins
+    fn saturated_prefers_soonest_7d_reset_when_all_weekly_blocked() {
+        // Everyone is at 100% weekly → the binding window is 7d; soonest weekly reset wins
         // and the (here deliberately inverted) 5h resets are ignored.
         let candidates = [
-            rotation_candidate("soon@x", 50.0, 97.0, Some(9_000), Some(500_000)),
-            rotation_candidate("late@x", 50.0, 97.0, Some(1_000), Some(600_000)),
+            rotation_candidate("soon@x", 50.0, 100.0, Some(9_000), Some(500_000)),
+            rotation_candidate("late@x", 50.0, 100.0, Some(1_000), Some(600_000)),
         ];
         let clones = [clone_host::<ClaudePool>("c1", Some("late@x"))];
 
@@ -1969,13 +2106,12 @@ mod tests {
     }
 
     /// The same rule read from the Codex side, where there is no five-hour window at all:
-    /// the class key is constant, so the weekly reset alone decides. This is what pins the
-    /// unified ranking to the order Codex had before the two were merged.
+    /// the class key is constant, so the weekly reset alone decides.
     #[test]
     fn saturated_without_a_five_hour_window_reduces_to_the_weekly_order() {
         let candidates = [
-            rotation_candidate("soon@o", 0.0, 97.0, None, Some(500_000)),
-            rotation_candidate("late@o", 0.0, 96.0, None, Some(600_000)),
+            rotation_candidate("soon@o", 0.0, 100.0, None, Some(500_000)),
+            rotation_candidate("late@o", 0.0, 100.0, None, Some(600_000)),
         ];
         let clones = [clone_host::<CodexPool>("c1", Some("late@o"))];
 
@@ -1985,26 +2121,12 @@ mod tests {
     }
 
     #[test]
-    fn saturated_uses_lower_usage_when_binding_reset_missing() {
-        // Both only 5h-capped, no 5h reset timestamp → fall back to the lower 5h usage.
-        let candidates = [
-            rotation_candidate("hot@x", 98.0, 50.0, None, Some(700_000)),
-            rotation_candidate("cool@x", 90.0, 50.0, None, Some(700_000)),
-        ];
-        let clones = [clone_host::<ClaudePool>("c1", Some("hot@x"))];
-
-        let got = assign_saturated_rotation::<ClaudePool>(&clones, &candidates);
-
-        assert_eq!(got[0].1, "cool@x");
-    }
-
-    #[test]
     fn saturated_keeps_current_within_reset_margin() {
-        // Same class (both 5h-capped); current's 5h reset is within the sticky margin of
+        // Same class (both 5h-blocked); current's 5h reset is within the sticky margin of
         // best's, so the clone keeps its account (avoids a cold prompt-cache switch).
         let candidates = [
-            rotation_candidate("current@x", 90.0, 50.0, Some(1_800), Some(700_000)),
-            rotation_candidate("best@x", 90.0, 50.0, Some(1_000), Some(700_000)),
+            rotation_candidate("current@x", 100.0, 50.0, Some(1_800), Some(700_000)),
+            rotation_candidate("best@x", 100.0, 50.0, Some(1_000), Some(700_000)),
         ];
         let clones = [clone_host::<ClaudePool>("c1", Some("current@x"))];
 
@@ -2013,14 +2135,14 @@ mod tests {
         assert_eq!(got[0].1, "current@x");
     }
 
-    /// The other class: both weekly-capped, and the margin holds there too. c1 sits on
+    /// The other class: both weekly-blocked, and the margin holds there too. c1 sits on
     /// soon@o, whose reset is within the sticky margin of best's — churning it onto late@o
     /// would buy nothing.
     #[test]
     fn saturated_keeps_current_within_reset_margin_in_the_weekly_class() {
         let candidates = [
-            rotation_candidate("soon@o", 0.0, 97.0, None, Some(500_000)),
-            rotation_candidate("late@o", 0.0, 96.0, None, Some(500_100)),
+            rotation_candidate("soon@o", 0.0, 100.0, None, Some(500_100)),
+            rotation_candidate("late@o", 0.0, 100.0, None, Some(500_000)),
         ];
         let clones = [clone_host::<CodexPool>("c1", Some("soon@o"))];
 
@@ -2031,10 +2153,11 @@ mod tests {
 
     #[test]
     fn saturated_moves_missing_reset_current_to_known_reset() {
-        // Same class; current has no 5h reset while a peer does → move to the known one.
+        // Same class (both 5h-blocked); current has no 5h reset while a peer does → move
+        // to the known one.
         let candidates = [
-            rotation_candidate("unknown@x", 90.0, 50.0, None, Some(700_000)),
-            rotation_candidate("known@x", 94.0, 50.0, Some(1_000), Some(700_000)),
+            rotation_candidate("unknown@x", 100.0, 50.0, None, Some(700_000)),
+            rotation_candidate("known@x", 100.0, 50.0, Some(1_000), Some(700_000)),
         ];
         let clones = [clone_host::<ClaudePool>("c1", Some("unknown@x"))];
 
