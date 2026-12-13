@@ -17,7 +17,7 @@
 // open ticket) opens it.
 import { lazy, type ReactNode, Suspense, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { useSearchParams } from "react-router";
+import { useLocation, useNavigationType, useSearchParams } from "react-router";
 
 import { ChangeAccountModalContainer } from "~/components/ChangeAccountModalContainer";
 import { CloneModalContainer } from "~/components/CloneModalContainer";
@@ -221,7 +221,7 @@ export function ControlPanelContainer({
   );
 
   // What is open, held in the page's address (`?clone=`, `?ticket=`;
-  // `~/lib/selection`): the browser's Back returns to the one before it, and a link opens it
+  // `~/lib/selection`): the browser's Back returns to the one before it
   const [params, setParams] = useSearchParams();
   const selection = readSelection(params);
   /** Open something, with a history entry for Back; `replace`: in place of the current one, for
@@ -259,6 +259,16 @@ export function ControlPanelContainer({
   const waitingFor = (clone: string) => (count: number) =>
     setSessionsWaiting((w) => (w?.clone === clone && w.count === count ? w : { clone, count }));
 
+  // Which clone is on the screen has one owner: the server's `selected`. A press on a clone
+  // sends it there (and adds a history entry for Back); the address only follows the server,
+  // except on Back and Forward, the one move that sends the address's clone to the server.
+  //
+  // Before 2026-12-13 an effect compared the address with the server on every frame and took
+  // any difference for a new choice. React Router changes the address in a transition, so a
+  // server frame that came before that transition finished was drawn with the old address: the
+  // effect took the old clone for a choice and sent it back to the server. A clone pressed in a
+  // pinned column came back to the one before it within half a second.
+
   /** Put a clone on the screen; the control panel stays open (the operator closes it). An archived one
    *  has no screen, so its notes open instead. Wide, an open ticket closes:
    *  the side panels are the clone's again. */
@@ -268,34 +278,28 @@ export function ControlPanelContainer({
       onTab("notes");
       return;
     }
-    applied.current = clone.id;
     if (state.selected !== clone.id) run(activate(clone.id));
   };
 
-  // A live clone the address names (Back, Forward, a reload, a link) goes on the screen, as a
-  // press on it does: once for each value, so it does not fight a choice made elsewhere
-  const applied = useRef<string | null>(null);
+  // Back or Forward to a live clone puts it on the screen, as a press on it does. The page's
+  // first address (a reload, a new window) is not such a move: the server's clone stays, and
+  // the next effect writes it into the address.
+  const location = useLocation();
+  const navigationType = useNavigationType();
+  const firstKey = useRef(location.key);
   useEffect(() => {
+    if (navigationType !== "POP" || location.key === firstKey.current) return;
     const id = selection.clone;
-    if (applied.current === id) return;
-    if (id === null) {
-      applied.current = null;
-      return;
-    }
-    // Not in the list yet (the first frame has not come) or gone: the next frame tries again
-    const clone = clonesById.get(id);
-    if (!clone) return;
-    applied.current = id;
-    if (!clone.archived && state.selected !== id) run(activate(id));
+    const clone = id ? clonesById.get(id) : undefined;
+    if (clone && !clone.archived && state.selected !== clone.id) run(activate(clone.id));
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [selection.clone, state.hosts]);
-  // A clone chosen elsewhere (another window, the phone, `rmng clone select`) goes into the
-  // address in place of the one there, so a reload (a new server build reloads the page) does
-  // not put that one back on the screen. Archived notes the operator has open stay.
+  }, [location.key]);
+  // The server's clone (chosen here, in another window, on the phone, with `rmng clone select`)
+  // goes into the address in place of the one there, so Back returns to it and a reload shows
+  // it. Archived notes the operator has open stay.
   useEffect(() => {
     const id = state.selected;
     if (!id || notesId || selection.clone === id) return;
-    applied.current = id;
     select({ ...selection, clone: id }, true);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [state.selected]);
